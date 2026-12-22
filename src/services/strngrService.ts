@@ -348,11 +348,43 @@ export interface MatchSearchParams {
   avoidUids?: Set<string>;
 }
 
-async function claimBestCandidate(
+export interface QueueDiagnostics {
+  waitingInSameMode: number;
+  waitingInOtherMode: number;
+  skippedCount: number;
+  blockedByInterests: number;
+  blockedByPrefs: number;
+  compatibleCount: number;
+}
+
+export type MatchAttemptResult =
+  | { status: 'matched'; conversationId: string; diagnostics: QueueDiagnostics }
+  | { status: 'none'; diagnostics: QueueDiagnostics }
+  | { status: 'error'; message: string; diagnostics: QueueDiagnostics };
+
+function emptyDiagnostics(): QueueDiagnostics {
+  return {
+    waitingInSameMode: 0,
+    waitingInOtherMode: 0,
+    skippedCount: 0,
+    blockedByInterests: 0,
+    blockedByPrefs: 0,
+    compatibleCount: 0,
+  };
+}
+
+function safeDisplayName(raw: string): string {
+  const cleaned = (raw || '').trim().slice(0, 32);
+  return cleaned.length >= 2 ? cleaned : 'Member';
+}
+
+export function analyzeMatchQueue(
   candidatesRaw: MatchQueueEntry[],
-  params: MatchSearchParams,
-  onlyClaimHigherUid = false
-): Promise<{ status: 'matched'; conversationId: string } | null> {
+  params: MatchSearchParams
+): {
+  diagnostics: QueueDiagnostics;
+  eligible: { entry: MatchQueueEntry; overlap: string[] }[];
+} {
   const {
     profile,
     mode,
@@ -360,7 +392,6 @@ async function claimBestCandidate(
     gender,
     preferredGender,
     preferredAgeGroup,
-    initialCameraOn = true,
     interests,
     blockedUids,
     avoidUids,
@@ -369,6 +400,7 @@ async function claimBestCandidate(
   const cleanInterests = Array.from(
     new Set(interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))
   ).slice(0, 10);
+  const lowerMine = new Set(cleanInterests.map((i) => i.toLowerCase()));
 
   const effectiveChatMode: 'text' | 'video' =
     chatMode === 'video' && profile.ageGroup !== '13-17' ? 'video' : 'text';
@@ -376,60 +408,131 @@ async function claimBestCandidate(
   const myEffectivePrefAge: PreferredAgeGroup =
     myTier === 'teen' ? '13-17' : preferredAgeGroup;
 
-  const compatible = candidatesRaw.filter((entry) => {
-    if (entry.uid === profile.uid) return false;
-    if (entry.status !== 'searching') return false;
-    if (entry.chatMode !== effectiveChatMode) return false;
-    if (entry.ageTier !== myTier) return false;
-    if (blockedUids.has(entry.uid)) return false;
-    if (avoidUids && avoidUids.has(entry.uid)) return false;
-    if (onlyClaimHigherUid && entry.uid <= profile.uid) return false;
+  const diagnostics = emptyDiagnostics();
+  const scored: { entry: MatchQueueEntry; overlap: string[] }[] = [];
+
+  for (const entry of candidatesRaw) {
+    if (!entry || entry.uid === profile.uid) continue;
+    if (entry.status !== 'searching') continue;
+    if (entry.ageTier !== myTier) continue;
+    if (blockedUids.has(entry.uid)) continue;
+
+    if (entry.chatMode !== effectiveChatMode) {
+      diagnostics.waitingInOtherMode += 1;
+      continue;
+    }
+
+    diagnostics.waitingInSameMode += 1;
 
     const theirGender: Gender = entry.gender || 'prefer_not_to_say';
     const theirPrefGender: PreferredGender = entry.preferredGender || 'all';
     const theirPrefAge: PreferredAgeGroup =
       entry.preferredAgeGroup || (entry.ageGroup === '13-17' ? '13-17' : 'all');
 
-    return (
+    const prefsMatch =
       isGenderMatchCompatible(gender, preferredGender, theirGender, theirPrefGender) &&
-      isAgeGroupMatchCompatible(profile.ageGroup, myEffectivePrefAge, entry.ageGroup, theirPrefAge)
-    );
-  });
+      isAgeGroupMatchCompatible(profile.ageGroup, myEffectivePrefAge, entry.ageGroup, theirPrefAge);
 
-  if (compatible.length === 0) return null;
+    if (!prefsMatch) {
+      diagnostics.blockedByPrefs += 1;
+      continue;
+    }
 
-  const lowerMine = new Set(cleanInterests.map((i) => i.toLowerCase()));
-  const scored = compatible.map((entry) => {
-    const overlap = entry.interests.filter((tag) => lowerMine.has(tag.toLowerCase()));
-    return { entry, overlap };
-  });
+    if (avoidUids && avoidUids.has(entry.uid)) {
+      diagnostics.skippedCount += 1;
+      continue;
+    }
+
+    const theirInterests = Array.isArray(entry.interests) ? entry.interests : [];
+    const overlap = theirInterests.filter((tag) => lowerMine.has(tag.toLowerCase()));
+    if (mode === 'interests' && cleanInterests.length > 0 && overlap.length === 0) {
+      diagnostics.blockedByInterests += 1;
+      continue;
+    }
+
+    scored.push({ entry, overlap });
+  }
+
   scored.sort((a, b) => b.overlap.length - a.overlap.length);
+  diagnostics.compatibleCount = scored.length;
 
-  // Prefer shared interests when selected, but if none overlap still match only when mode is random
-  const eligible =
-    mode === 'interests' && cleanInterests.length > 0
-      ? scored.filter((s) => s.overlap.length > 0)
-      : scored;
+  return { diagnostics, eligible: scored };
+}
 
-  for (const { entry: chosen, overlap: shared } of eligible) {
+function describeBatchError(err: unknown): { isTransientRace: boolean; message: string } {
+  const anyErr = err as { code?: string; message?: string } | null;
+  const code = (anyErr?.code || '').toLowerCase();
+  const rawMessage = anyErr?.message || String(err);
+
+  if (code === 'aborted' || code === 'failed-precondition') {
+    return { isTransientRace: true, message: rawMessage };
+  }
+  if (code === 'permission-denied' || rawMessage.toLowerCase().includes('permission')) {
+    return {
+      isTransientRace: false,
+      message: 'Match could not be finalized by security rules. Please make sure both accounts have saved preferences and refreshed the page.',
+    };
+  }
+  if (rawMessage.includes('Quota exceeded')) {
+    return {
+      isTransientRace: false,
+      message: 'Daily database quota has been reached. Quota resets at midnight Pacific time.',
+    };
+  }
+  return {
+    isTransientRace: false,
+    message: rawMessage || 'Unable to finalize match right now.',
+  };
+}
+
+async function claimBestCandidate(
+  candidatesRaw: MatchQueueEntry[],
+  params: MatchSearchParams,
+  onlyClaimHigherUid = false
+): Promise<MatchAttemptResult> {
+  const { profile, mode, chatMode, initialCameraOn = true } = params;
+  const effectiveChatMode: 'text' | 'video' =
+    chatMode === 'video' && profile.ageGroup !== '13-17' ? 'video' : 'text';
+
+  const { diagnostics, eligible } = analyzeMatchQueue(candidatesRaw, params);
+  if (eligible.length === 0) {
+    return { status: 'none', diagnostics };
+  }
+
+  const attemptList = onlyClaimHigherUid
+    ? eligible.filter(({ entry }) => entry.uid > profile.uid)
+    : eligible;
+
+  if (attemptList.length === 0) {
+    return { status: 'none', diagnostics };
+  }
+
+  let lastFatalError: string | null = null;
+
+  for (const { entry: chosen, overlap: shared } of attemptList) {
     const conversationId = genId('conv');
+    const cleanShared = shared
+      .map((tag) => tag.trim().slice(0, 24))
+      .filter(Boolean)
+      .slice(0, 10);
+
     const batch = writeBatch(db);
 
     batch.set(doc(db, 'conversations', conversationId), {
       id: conversationId,
       participantIds: [profile.uid, chosen.uid],
       p1Uid: profile.uid,
-      p1Name: profile.displayName.slice(0, 32),
+      p1Name: safeDisplayName(profile.displayName),
       p1Color: profile.avatarColor,
-      p1CameraOn: initialCameraOn,
+      p1CameraOn: Boolean(initialCameraOn),
       p2Uid: chosen.uid,
-      p2Name: chosen.displayName.slice(0, 32),
+      p2Name: safeDisplayName(chosen.displayName),
       p2Color: chosen.avatarColor,
       p2CameraOn: true,
       ageGroup: profile.ageGroup,
-      matchType: shared.length > 0 ? 'interests' : mode,
+      matchType: cleanShared.length > 0 ? 'interests' : mode,
       chatMode: effectiveChatMode,
-      sharedInterests: shared.slice(0, 10),
+      sharedInterests: cleanShared,
       status: 'active',
       endedByUid: '',
       typingUid: '',
@@ -445,39 +548,50 @@ async function claimBestCandidate(
       updatedAt: serverTimestamp(),
     });
 
-    batch.delete(doc(db, 'matchQueue', profile.uid));
-
     try {
       await batch.commit();
+      // Remove our own queue doc after the match pair commits cleanly
+      await leaveMatchQueue(profile.uid);
       await bumpCommunityStat('totalConversations');
-      return { status: 'matched', conversationId };
-    } catch {
-      // Candidate raced with another user or has blocked us; try the next eligible candidate
+      return { status: 'matched', conversationId, diagnostics };
+    } catch (err) {
+      const info = describeBatchError(err);
+      console.error('Matchmaking batch failed:', {
+        candidateUid: chosen.uid,
+        conversationId,
+        code: (err as { code?: string })?.code,
+        message: info.message,
+        err,
+      });
+      if (!info.isTransientRace) {
+        lastFatalError = info.message;
+      }
     }
   }
 
-  return null;
+  if (lastFatalError) {
+    return { status: 'error', message: lastFatalError, diagnostics };
+  }
+
+  return { status: 'none', diagnostics };
 }
 
 export async function attemptMatchFromQueue(
   params: MatchSearchParams,
   options?: { candidates?: MatchQueueEntry[]; onlyClaimHigherUid?: boolean }
-): Promise<{ status: 'matched'; conversationId: string } | null> {
+): Promise<MatchAttemptResult> {
   if (params.chatMode === 'video' && params.profile.ageGroup === '13-17') {
-    return null;
+    return { status: 'none', diagnostics: emptyDiagnostics() };
   }
 
   let candidates = options?.candidates;
   if (!candidates) {
     const myTier = ageTierFromAgeGroup(params.profile.ageGroup);
-    const effectiveChatMode: 'text' | 'video' =
-      params.chatMode === 'video' && params.profile.ageGroup !== '13-17' ? 'video' : 'text';
     try {
       const q = query(
         collection(db, 'matchQueue'),
         where('ageTier', '==', myTier),
         where('status', '==', 'searching'),
-        where('chatMode', '==', effectiveChatMode),
         limit(50)
       );
       const snap = await getDocs(q);
@@ -491,8 +605,12 @@ export async function attemptMatchFromQueue(
 }
 
 export async function joinQueueOrMatch(
-  params: MatchSearchParams
-): Promise<{ status: 'matched'; conversationId: string } | { status: 'searching' }> {
+  params: MatchSearchParams,
+  options?: { isCancelled?: () => boolean }
+): Promise<
+  | { status: 'matched'; conversationId: string; diagnostics: QueueDiagnostics }
+  | { status: 'searching'; diagnostics: QueueDiagnostics; matchError?: string }
+> {
   const {
     profile,
     mode,
@@ -527,14 +645,30 @@ export async function joinQueueOrMatch(
     myTier === 'adult' ? (preferredAgeGroup as AdultPreferredAgeGroup) : undefined
   );
 
-  // First immediate match pass against everyone currently waiting in the same ageTier & chatMode
-  const matched = await attemptMatchFromQueue({
+  if (options?.isCancelled?.()) {
+    return { status: 'searching', diagnostics: emptyDiagnostics() };
+  }
+
+  const normalizedParams: MatchSearchParams = {
     ...params,
     chatMode: effectiveChatMode,
     preferredAgeGroup: myEffectivePrefAge,
     interests: cleanInterests,
-  });
-  if (matched) return matched;
+  };
+
+  // First immediate match pass against everyone currently waiting in the same ageTier
+  const attempt = await attemptMatchFromQueue(normalizedParams);
+  if (attempt.status === 'matched') {
+    return {
+      status: 'matched',
+      conversationId: attempt.conversationId,
+      diagnostics: attempt.diagnostics,
+    };
+  }
+
+  if (options?.isCancelled?.()) {
+    return { status: 'searching', diagnostics: attempt.diagnostics };
+  }
 
   // Enqueue ourselves with a fresh document in the same ageTier, chatMode, and private age/gender prefs
   const queueRef = doc(db, 'matchQueue', profile.uid);
@@ -546,7 +680,7 @@ export async function joinQueueOrMatch(
     }
     await setDoc(queueRef, {
       uid: profile.uid,
-      displayName: profile.displayName.slice(0, 32),
+      displayName: safeDisplayName(profile.displayName),
       avatarColor: profile.avatarColor,
       ageGroup: profile.ageGroup,
       ageTier: myTier,
@@ -566,7 +700,11 @@ export async function joinQueueOrMatch(
     handleFirestoreError(error, OperationType.WRITE, `matchQueue/${profile.uid}`);
   }
 
-  return { status: 'searching' };
+  return {
+    status: 'searching',
+    diagnostics: attempt.diagnostics,
+    matchError: attempt.status === 'error' ? attempt.message : undefined,
+  };
 }
 
 export async function setConversationCameraState(

@@ -51,30 +51,124 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(request.auth.uid)/private/info;
     }
 
-    function myGender() {
-      return exists(myPrivateDocPath()) && 'gender' in get(myPrivateDocPath()).data
-        ? get(myPrivateDocPath()).data.gender
-        : 'prefer_not_to_say';
+    function myPrivateData() {
+      return exists(myPrivateDocPath()) ? get(myPrivateDocPath()).data : {};
     }
 
-    function myPreferredGender() {
-      return exists(myPrivateDocPath()) && 'preferredGender' in get(myPrivateDocPath()).data
-        ? get(myPrivateDocPath()).data.preferredGender
-        : 'all';
+    function privGender(priv) {
+      return 'gender' in priv ? priv.gender : 'prefer_not_to_say';
     }
 
-    function myPreferredAgeGroup() {
-      return myAgeTier() == 'teen'
+    function privPreferredGender(priv) {
+      return 'preferredGender' in priv ? priv.preferredGender : 'all';
+    }
+
+    function privPreferredAgeGroup(ageGroup, priv) {
+      return ageGroup == '13-17'
         ? '13-17'
-        : (exists(myPrivateDocPath()) && 'preferredAgeGroup' in get(myPrivateDocPath()).data
-            ? get(myPrivateDocPath()).data.preferredAgeGroup
-            : 'all');
+        : ('preferredAgeGroup' in priv ? priv.preferredAgeGroup : 'all');
     }
 
-    function isMyPrivateDocValidForQueue(data) {
-      return data.gender == myGender() &&
-        data.preferredGender == myPreferredGender() &&
-        data.preferredAgeGroup == myPreferredAgeGroup();
+    function queueAgeTier(q) {
+      return 'ageTier' in q ? q.ageTier : (q.ageGroup == '13-17' ? 'teen' : 'adult');
+    }
+
+    function queuePreferredAgeGroup(q) {
+      return 'preferredAgeGroup' in q
+        ? q.preferredAgeGroup
+        : (q.ageGroup == '13-17' ? '13-17' : 'all');
+    }
+
+    function queueGender(q) {
+      return 'gender' in q ? q.gender : 'prefer_not_to_say';
+    }
+
+    function queuePreferredGender(q) {
+      return 'preferredGender' in q ? q.preferredGender : 'all';
+    }
+
+    function isPrivValidForQueue(ageGroup, priv, data) {
+      return data.gender == privGender(priv) &&
+        data.preferredGender == privPreferredGender(priv) &&
+        data.preferredAgeGroup == privPreferredAgeGroup(ageGroup, priv);
+    }
+
+    function isMutuallyCompatible(myAge, myPriv, targetQueue) {
+      return (myAge == '13-17' ? 'teen' : 'adult') == queueAgeTier(targetQueue) &&
+        isAgeGroupMatch(
+          myAge,
+          privPreferredAgeGroup(myAge, myPriv),
+          targetQueue.ageGroup,
+          queuePreferredAgeGroup(targetQueue)
+        ) &&
+        isGenderMatch(
+          privGender(myPriv),
+          privPreferredGender(myPriv),
+          queueGender(targetQueue),
+          queuePreferredGender(targetQueue)
+        );
+    }
+
+    function canCreateQueueEntry(data, myAge, myPriv) {
+      return data.uid == request.auth.uid &&
+        data.ageGroup == myAge &&
+        data.ageTier == (myAge == '13-17' ? 'teen' : 'adult') &&
+        isPrivValidForQueue(myAge, myPriv, data) &&
+        (data.chatMode == 'text' || myAge != '13-17') &&
+        data.status == 'searching' &&
+        data.conversationId == '' &&
+        data.matchedWithUid == '' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function canOwnerUpdateQueueEntry(data, prev, myAge, myPriv) {
+      return data.uid == prev.uid &&
+        data.ageGroup == prev.ageGroup &&
+        data.ageTier == (myAge == '13-17' ? 'teen' : 'adult') &&
+        isPrivValidForQueue(myAge, myPriv, data) &&
+        (data.chatMode == 'text' || myAge != '13-17') &&
+        data.createdAt == prev.createdAt &&
+        data.updatedAt == request.time &&
+        data.diff(prev).affectedKeys().hasOnly([
+          'ageTier', 'preferredAgeGroup', 'interests', 'mode', 'chatMode',
+          'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'
+        ]);
+    }
+
+    function canClaimQueueEntry(queueUid, data, prev, myAge, myPriv) {
+      return prev.status == 'searching' &&
+        (prev.chatMode == 'text' || myAge != '13-17') &&
+        isMutuallyCompatible(myAge, myPriv, prev) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(queueUid)) &&
+        !exists(/databases/$(database)/documents/users/$(queueUid)/blocks/$(request.auth.uid)) &&
+        data.uid == prev.uid &&
+        data.ageGroup == prev.ageGroup &&
+        data.ageTier == prev.ageTier &&
+        data.preferredAgeGroup == prev.preferredAgeGroup &&
+        data.displayName == prev.displayName &&
+        data.avatarColor == prev.avatarColor &&
+        data.interests == prev.interests &&
+        data.mode == prev.mode &&
+        data.chatMode == prev.chatMode &&
+        data.gender == prev.gender &&
+        data.preferredGender == prev.preferredGender &&
+        data.createdAt == prev.createdAt &&
+        data.status == 'matched' &&
+        data.matchedWithUid == request.auth.uid &&
+        data.conversationId.size() >= 1 &&
+        data.updatedAt == request.time &&
+        data.diff(prev).affectedKeys().hasOnly(['status', 'conversationId', 'matchedWithUid', 'updatedAt']);
+    }
+
+    function canCreateConversationWithQueue(data, myAge, myPriv, targetQueue) {
+      return data.ageGroup == myAge &&
+        (data.chatMode == 'text' || myAge != '13-17') &&
+        targetQueue.chatMode == data.chatMode &&
+        targetQueue.status == 'searching' &&
+        isMutuallyCompatible(myAge, myPriv, targetQueue) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(data.p2Uid)) &&
+        !exists(/databases/$(database)/documents/users/$(data.p2Uid)/blocks/$(request.auth.uid));
     }
 
     function isValidGender(val) {
@@ -412,61 +506,19 @@ service cloud.firestore {
           'uid', 'displayName', 'avatarColor', 'ageGroup', 'ageTier', 'preferredAgeGroup', 'interests',
           'mode', 'chatMode', 'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
         ]) &&
-        incoming().uid == request.auth.uid &&
-        incoming().ageGroup == myAgeGroup() &&
-        incoming().ageTier == myAgeTier() &&
-        isMyPrivateDocValidForQueue(incoming()) &&
-        (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
-        incoming().status == 'searching' &&
-        incoming().conversationId == '' &&
-        incoming().matchedWithUid == '' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        canCreateQueueEntry(incoming(), myAgeGroup(), myPrivateData());
 
       allow update: if isSignedIn() && isValidId(queueUid) && hasProfile() &&
         isValidMatchQueueEntry(incoming()) && (
           // Action 1: Owner updates search preferences or resets status (video strictly 18+)
           (
             queueUid == request.auth.uid &&
-            incoming().uid == existing().uid &&
-            incoming().ageGroup == existing().ageGroup &&
-            incoming().ageTier == myAgeTier() &&
-            isMyPrivateDocValidForQueue(incoming()) &&
-            (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
-            incoming().createdAt == existing().createdAt &&
-            incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'ageTier', 'preferredAgeGroup', 'interests', 'mode', 'chatMode',
-              'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'
-            ])
+            canOwnerUpdateQueueEntry(incoming(), existing(), myAgeGroup(), myPrivateData())
           ) ||
           // Action 2: Another user in the same ageTier with mutually compatible age & gender prefs claims this user
           (
             queueUid != request.auth.uid &&
-            existing().status == 'searching' &&
-            existing().ageTier == myAgeTier() &&
-            isAgeGroupMatch(myAgeGroup(), myPreferredAgeGroup(), existing().ageGroup, existing().preferredAgeGroup) &&
-            (existing().chatMode == 'text' || myAgeTier() == 'adult') &&
-            isGenderMatch(myGender(), myPreferredGender(), existing().gender, existing().preferredGender) &&
-            !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(queueUid)) &&
-            !exists(/databases/$(database)/documents/users/$(queueUid)/blocks/$(request.auth.uid)) &&
-            incoming().uid == existing().uid &&
-            incoming().ageGroup == existing().ageGroup &&
-            incoming().ageTier == existing().ageTier &&
-            incoming().preferredAgeGroup == existing().preferredAgeGroup &&
-            incoming().displayName == existing().displayName &&
-            incoming().avatarColor == existing().avatarColor &&
-            incoming().interests == existing().interests &&
-            incoming().mode == existing().mode &&
-            incoming().chatMode == existing().chatMode &&
-            incoming().gender == existing().gender &&
-            incoming().preferredGender == existing().preferredGender &&
-            incoming().createdAt == existing().createdAt &&
-            incoming().status == 'matched' &&
-            incoming().matchedWithUid == request.auth.uid &&
-            incoming().conversationId.size() >= 1 &&
-            incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'conversationId', 'matchedWithUid', 'updatedAt'])
+            canClaimQueueEntry(queueUid, incoming(), existing(), myAgeGroup(), myPrivateData())
           )
         );
 
@@ -505,8 +557,6 @@ service cloud.firestore {
         incoming().p2Uid != request.auth.uid &&
         request.auth.uid in incoming().participantIds &&
         incoming().p2Uid in incoming().participantIds &&
-        incoming().ageGroup == myAgeGroup() &&
-        (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
         incoming().status == 'active' &&
         incoming().endedByUid == '' &&
         incoming().typingUid == '' &&
@@ -514,23 +564,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)) &&
-        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.ageTier == myAgeTier() &&
-        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.chatMode == incoming().chatMode &&
-        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.status == 'searching' &&
-        isAgeGroupMatch(
+        canCreateConversationWithQueue(
+          incoming(),
           myAgeGroup(),
-          myPreferredAgeGroup(),
-          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.ageGroup,
-          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.preferredAgeGroup
-        ) &&
-        isGenderMatch(
-          myGender(),
-          myPreferredGender(),
-          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.gender,
-          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.preferredGender
-        ) &&
-        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(incoming().p2Uid)) &&
-        !exists(/databases/$(database)/documents/users/$(incoming().p2Uid)/blocks/$(request.auth.uid));
+          myPrivateData(),
+          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data
+        );
 
       allow update: if isSignedIn() && isValidId(conversationId) &&
         isValidConversation(incoming()) && (
