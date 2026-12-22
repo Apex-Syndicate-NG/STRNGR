@@ -4,6 +4,7 @@ export type AvatarColor = 'violet' | 'cyan' | 'indigo' | 'fuchsia' | 'sky' | 'sl
 export type AgeGroup = '13-17' | '18-24' | '25-34' | '35+';
 export type AgeTier = 'teen' | 'adult';
 export type ChatPreference = 'random' | 'interests' | 'both';
+export type ChatMode = 'text' | 'video';
 export type UserRole = 'user' | 'moderator' | 'admin';
 export type RoomTopic = 'general' | 'gaming' | 'music' | 'tech' | 'creative' | 'study' | 'movies' | 'late-night';
 export type ReportReason =
@@ -61,6 +62,7 @@ export interface MatchQueueEntry {
   ageGroup: AgeGroup;
   interests: string[];
   mode: 'random' | 'interests';
+  chatMode: ChatMode;
   status: 'searching' | 'matched';
   conversationId: string;
   matchedWithUid: string;
@@ -79,6 +81,7 @@ export interface Conversation {
   p2Color: AvatarColor;
   ageGroup: AgeGroup;
   matchType: 'random' | 'interests';
+  chatMode?: ChatMode;
   sharedInterests: string[];
   status: 'active' | 'ended';
   endedByUid: string;
@@ -86,6 +89,16 @@ export interface Conversation {
   messageCount: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
+}
+
+export interface WebRTCSignal {
+  id: string;
+  conversationId: string;
+  senderUid: string;
+  recipientUid: string;
+  type: 'offer' | 'answer' | 'ice';
+  payload: string;
+  createdAt: Timestamp | null;
 }
 
 export interface DirectMessage {
@@ -97,6 +110,7 @@ export interface DirectMessage {
   moderationStatus: 'clean' | 'flagged';
   moderationNote: string;
   createdAt: Timestamp | null;
+  hasPendingWrites?: boolean;
 }
 
 export interface ChatRoom {

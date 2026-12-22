@@ -113,6 +113,7 @@ service cloud.firestore {
         isValidAgeGroup(data.ageGroup) &&
         isValidInterestsList(data.interests) &&
         data.mode is string && data.mode in ['random', 'interests'] &&
+        data.chatMode is string && data.chatMode in ['text', 'video'] &&
         data.status is string && data.status in ['searching', 'matched'] &&
         data.conversationId is string && data.conversationId.size() <= 128 &&
         data.matchedWithUid is string && data.matchedWithUid.size() <= 128 &&
@@ -133,6 +134,7 @@ service cloud.firestore {
         isValidAvatarColor(data.p2Color) &&
         isValidAgeGroup(data.ageGroup) &&
         data.matchType is string && data.matchType in ['random', 'interests'] &&
+        data.chatMode is string && data.chatMode in ['text', 'video'] &&
         isValidInterestsList(data.sharedInterests) &&
         data.status is string && data.status in ['active', 'ended'] &&
         data.endedByUid is string && data.endedByUid.size() <= 128 &&
@@ -140,6 +142,17 @@ service cloud.firestore {
         data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidWebRTCSignal(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+        data.type is string && data.type in ['offer', 'answer', 'ice'] &&
+        data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 12000 &&
+        data.createdAt is timestamp;
     }
 
     function isValidDirectMessage(data) {
@@ -322,14 +335,15 @@ service cloud.firestore {
         isValidMatchQueueEntry(incoming()) &&
         incoming().keys().hasAll([
           'uid', 'displayName', 'avatarColor', 'ageGroup', 'interests',
-          'mode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
+          'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'uid', 'displayName', 'avatarColor', 'ageGroup', 'interests',
-          'mode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
+          'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
         ]) &&
         incoming().uid == request.auth.uid &&
         incoming().ageGroup == myAgeGroup() &&
+        (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
         incoming().status == 'searching' &&
         incoming().conversationId == '' &&
         incoming().matchedWithUid == '' &&
@@ -338,26 +352,29 @@ service cloud.firestore {
 
       allow update: if isSignedIn() && isValidId(queueUid) && hasProfile() &&
         isValidMatchQueueEntry(incoming()) && (
-          // Action 1: Owner updates search preferences or resets status
+          // Action 1: Owner updates search preferences or resets status (video strictly 18+)
           (
             queueUid == request.auth.uid &&
             incoming().uid == existing().uid &&
             incoming().ageGroup == existing().ageGroup &&
+            (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
             incoming().createdAt == existing().createdAt &&
             incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['interests', 'mode', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['interests', 'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'])
           ) ||
           // Action 2: Another user in the EXACT same ageGroup claims this searching user
           (
             queueUid != request.auth.uid &&
             existing().status == 'searching' &&
             existing().ageGroup == myAgeGroup() &&
+            (existing().chatMode == 'text' || myAgeTier() == 'adult') &&
             incoming().uid == existing().uid &&
             incoming().ageGroup == existing().ageGroup &&
             incoming().displayName == existing().displayName &&
             incoming().avatarColor == existing().avatarColor &&
             incoming().interests == existing().interests &&
             incoming().mode == existing().mode &&
+            incoming().chatMode == existing().chatMode &&
             incoming().createdAt == existing().createdAt &&
             incoming().status == 'matched' &&
             incoming().matchedWithUid == request.auth.uid &&
@@ -388,12 +405,12 @@ service cloud.firestore {
         isValidConversation(incoming()) &&
         incoming().keys().hasAll([
           'id', 'participantIds', 'p1Uid', 'p1Name', 'p1Color', 'p2Uid', 'p2Name', 'p2Color',
-          'ageGroup', 'matchType', 'sharedInterests', 'status', 'endedByUid', 'typingUid',
+          'ageGroup', 'matchType', 'chatMode', 'sharedInterests', 'status', 'endedByUid', 'typingUid',
           'messageCount', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'id', 'participantIds', 'p1Uid', 'p1Name', 'p1Color', 'p2Uid', 'p2Name', 'p2Color',
-          'ageGroup', 'matchType', 'sharedInterests', 'status', 'endedByUid', 'typingUid',
+          'ageGroup', 'matchType', 'chatMode', 'sharedInterests', 'status', 'endedByUid', 'typingUid',
           'messageCount', 'createdAt', 'updatedAt'
         ]) &&
         incoming().id == conversationId &&
@@ -402,6 +419,7 @@ service cloud.firestore {
         request.auth.uid in incoming().participantIds &&
         incoming().p2Uid in incoming().participantIds &&
         incoming().ageGroup == myAgeGroup() &&
+        (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
         incoming().status == 'active' &&
         incoming().endedByUid == '' &&
         incoming().typingUid == '' &&
@@ -410,6 +428,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)) &&
         get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.ageGroup == myAgeGroup() &&
+        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.chatMode == incoming().chatMode &&
         get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.status == 'searching';
 
       allow update: if isSignedIn() && isValidId(conversationId) &&
@@ -422,6 +441,7 @@ service cloud.firestore {
             incoming().p1Uid == existing().p1Uid &&
             incoming().p2Uid == existing().p2Uid &&
             incoming().ageGroup == existing().ageGroup &&
+            incoming().chatMode == existing().chatMode &&
             incoming().participantIds == existing().participantIds &&
             incoming().createdAt == existing().createdAt &&
             incoming().updatedAt == request.time &&
@@ -481,6 +501,49 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isAdmin();
+      }
+
+      // Ephemeral WebRTC signaling subcollection (strictly 18+ adult video participants)
+      match /signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && hasProfile() &&
+          myAgeTier() == 'adult' &&
+          (
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid
+          );
+
+        allow list: if isSignedIn() && isValidId(conversationId) && hasProfile() &&
+          myAgeTier() == 'adult' &&
+          (
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid
+          );
+
+        allow create: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && hasProfile() &&
+          myAgeTier() == 'adult' &&
+          isValidWebRTCSignal(incoming()) &&
+          incoming().id == signalId &&
+          incoming().conversationId == conversationId &&
+          incoming().recipientUid != request.auth.uid &&
+          incoming().keys().hasAll(['id', 'conversationId', 'senderUid', 'recipientUid', 'type', 'payload', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'conversationId', 'senderUid', 'recipientUid', 'type', 'payload', 'createdAt']) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'active' &&
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.chatMode == 'video' &&
+          (
+            (get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid &&
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == incoming().recipientUid) ||
+            (get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid &&
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == incoming().recipientUid)
+          );
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && (
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid ||
+          isAdmin()
+        );
       }
     }
 

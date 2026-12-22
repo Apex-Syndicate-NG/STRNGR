@@ -142,7 +142,7 @@ export function LandingPage({ onStartChatting, onExploreRooms, onOpenAuth }: Lan
                     Quiet by default. Alive when you match.
                   </p>
                   <p className="text-sm text-slate-300/80 mt-1">
-                    Instant 1-on-1 random chat or topic-based group tables.
+                    WebRTC video chat (18+) with side-by-side text, plus moderated group rooms.
                   </p>
                 </div>
               </div>
@@ -339,10 +339,10 @@ export function LandingPage({ onStartChatting, onExploreRooms, onOpenAuth }: Lan
 
                 <div className="space-y-1.5 pt-4 border-t border-white/10">
                   <h3 className="font-display font-semibold text-white text-base">
-                    Text-first moderation
+                    Age-verified video (18+)
                   </h3>
                   <p className="text-sm text-slate-400 leading-relaxed">
-                    No unrestricted anonymous video roulette—just clean, reviewable conversations and curated community rooms.
+                    Direct WebRTC video requires explicit camera permission and adult age verification; teens stay in moderated text rooms.
                   </p>
                 </div>
               </div>

@@ -70,6 +70,7 @@
         "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
         "interests": { "type": "array" },
         "mode": { "type": "string", "enum": ["random", "interests"] },
+        "chatMode": { "type": "string", "enum": ["text", "video"] },
         "status": { "type": "string", "enum": ["searching", "matched"] },
         "conversationId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "matchedWithUid": { "type": "string", "minLength": 0, "maxLength": 128 },
@@ -78,12 +79,12 @@
       },
       "required": [
         "uid", "displayName", "avatarColor", "ageGroup", "interests",
-        "mode", "status", "conversationId", "matchedWithUid", "createdAt", "updatedAt"
+        "mode", "chatMode", "status", "conversationId", "matchedWithUid", "createdAt", "updatedAt"
       ]
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "A real-time 1-on-1 text chat session between two users in the same ageGroup.",
+      "description": "A real-time 1-on-1 text or WebRTC video chat session between two users in the same ageGroup. Video mode is restricted to verified 18+ adults.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -96,6 +97,7 @@
         "p2Color": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
         "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
         "matchType": { "type": "string", "enum": ["random", "interests"] },
+        "chatMode": { "type": "string", "enum": ["text", "video"] },
         "sharedInterests": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "ended"] },
         "endedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
@@ -106,9 +108,24 @@
       },
       "required": [
         "id", "participantIds", "p1Uid", "p1Name", "p1Color", "p2Uid", "p2Name", "p2Color",
-        "ageGroup", "matchType", "sharedInterests", "status", "endedByUid", "typingUid",
+        "ageGroup", "matchType", "chatMode", "sharedInterests", "status", "endedByUid", "typingUid",
         "messageCount", "createdAt", "updatedAt"
       ]
+    },
+    "WebRTCSignal": {
+      "title": "WebRTCSignal",
+      "description": "Ephemeral WebRTC SDP offer/answer or ICE candidate signal restricted strictly to adult participants in an active video conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "minLength": 2, "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderUid", "recipientUid", "type", "payload", "createdAt"]
     },
     "DirectMessage": {
       "title": "DirectMessage",
@@ -201,6 +218,7 @@
     "/matchQueue/{userId}": { "schema": "MatchQueueEntry", "description": "Active matchmaking queue isolated by ageGroup." },
     "/conversations/{conversationId}": { "schema": "Conversation", "description": "1-on-1 real-time random/interest conversations." },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": "DirectMessage", "description": "Messages inside a 1-on-1 conversation." },
+    "/conversations/{conversationId}/signals/{signalId}": { "schema": "WebRTCSignal", "description": "WebRTC SDP offers, answers, and ICE candidates for active 18+ video sessions." },
     "/rooms/{roomId}": { "schema": "ChatRoom", "description": "Age-tiered moderated group chat rooms." },
     "/rooms/{roomId}/messages/{messageId}": { "schema": "RoomMessage", "description": "Messages inside a group chat room." },
     "/reports/{reportId}": { "schema": "SafetyReport", "description": "Moderation and abuse reports." },

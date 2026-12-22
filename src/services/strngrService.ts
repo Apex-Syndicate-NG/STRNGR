@@ -304,24 +304,34 @@ export async function updateReportStatus(reportId: string, status: SafetyReport[
   }
 }
 
-// ---------- Real-Time Matchmaking (Strictly Same Age Group) ----------
+// ---------- Real-Time Matchmaking (Strictly Same Age Group & Chat Mode) ----------
 export async function joinQueueOrMatch(params: {
   profile: UserProfile;
   mode: 'random' | 'interests';
+  chatMode: 'text' | 'video';
   interests: string[];
   blockedUids: Set<string>;
   avoidUid?: string;
 }): Promise<{ status: 'matched'; conversationId: string } | { status: 'searching' }> {
-  const { profile, mode, interests, blockedUids, avoidUid } = params;
+  const { profile, mode, chatMode, interests, blockedUids, avoidUid } = params;
   const cleanInterests = Array.from(new Set(interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))).slice(0, 10);
 
-  // Query active searching users in the EXACT SAME ageGroup
+  // Enforce adult-only guard client-side as well as in Firestore security rules
+  const effectiveChatMode: 'text' | 'video' =
+    chatMode === 'video' && profile.ageGroup !== '13-17' ? 'video' : 'text';
+
+  if (chatMode === 'video' && profile.ageGroup === '13-17') {
+    throw new Error('Random stranger video chat is available only for verified adult accounts (18+).');
+  }
+
+  // Query active searching users in the EXACT SAME ageGroup and chatMode
   let candidates: MatchQueueEntry[] = [];
   try {
     const q = query(
       collection(db, 'matchQueue'),
       where('ageGroup', '==', profile.ageGroup),
       where('status', '==', 'searching'),
+      where('chatMode', '==', effectiveChatMode),
       limit(25)
     );
     const snap = await getDocs(q);
@@ -350,8 +360,6 @@ export async function joinQueueOrMatch(params: {
         chosen = withOverlap.entry;
         shared = withOverlap.overlap;
       } else {
-        // Fallback to waiting in queue for shared interest partner?
-        // Only match same-mode interest seekers if overlap exists; otherwise wait
         chosen = null;
       }
     } else {
@@ -375,6 +383,7 @@ export async function joinQueueOrMatch(params: {
       p2Color: chosen.avatarColor,
       ageGroup: profile.ageGroup,
       matchType: shared.length > 0 ? 'interests' : mode,
+      chatMode: effectiveChatMode,
       sharedInterests: shared.slice(0, 10),
       status: 'active',
       endedByUid: '',
@@ -391,7 +400,6 @@ export async function joinQueueOrMatch(params: {
       updatedAt: serverTimestamp(),
     });
 
-    // Ensure our own queue entry is removed if present
     batch.delete(doc(db, 'matchQueue', profile.uid));
 
     try {
@@ -403,7 +411,7 @@ export async function joinQueueOrMatch(params: {
     }
   }
 
-  // Enqueue ourselves in the same ageGroup
+  // Enqueue ourselves in the same ageGroup and chatMode
   const queueRef = doc(db, 'matchQueue', profile.uid);
   try {
     const existingSnap = await getDoc(queueRef);
@@ -411,6 +419,7 @@ export async function joinQueueOrMatch(params: {
       await updateDoc(queueRef, {
         interests: cleanInterests,
         mode,
+        chatMode: effectiveChatMode,
         status: 'searching',
         conversationId: '',
         matchedWithUid: '',
@@ -424,6 +433,7 @@ export async function joinQueueOrMatch(params: {
         ageGroup: profile.ageGroup,
         interests: cleanInterests,
         mode,
+        chatMode: effectiveChatMode,
         status: 'searching',
         conversationId: '',
         matchedWithUid: '',
