@@ -24,11 +24,13 @@ import {
   Users,
   Video,
 } from 'lucide-react';
-import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
+  ageTierFromAgeGroup,
   avatarGradientClass,
   CURATED_INTERESTS,
+  formatAgeGroupPreferenceLabel,
   formatGenderLabel,
   formatShortTime,
 } from '../lib/constants';
@@ -41,22 +43,25 @@ import {
   type VideoSessionHandle,
 } from '../lib/webrtc';
 import {
+  attemptMatchFromQueue,
   blockUserAccount,
   endConversation,
-  fetchRecentUserConversations,
   fetchUserPrivateInfo,
   joinQueueOrMatch,
   leaveMatchQueue,
+  type MatchSearchParams,
   sendDirectMessage,
   setConversationCameraState,
   setConversationTyping,
 } from '../services/strngrService';
 import type {
+  AdultPreferredAgeGroup,
   ChatMode,
   Conversation,
   DirectMessage,
   Gender,
   MatchQueueEntry,
+  PreferredAgeGroup,
   PreferredGender,
 } from '../types/strngr';
 import { BrandLogo } from './BrandLogo';
@@ -79,8 +84,9 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const [matchMode, setMatchMode] = useState<'random' | 'interests'>(
     profile?.chatPreference === 'interests' ? 'interests' : 'random'
   );
-  const [gender, setGender] = useState<Gender>('prefer_not_to_say');
-  const [preferredGender, setPreferredGender] = useState<PreferredGender>('all');
+  const [gender, setGender] = useState<Gender | null>(null);
+  const [preferredGender, setPreferredGender] = useState<PreferredGender | null>(null);
+  const [preferredAgeGroup, setPreferredAgeGroup] = useState<AdultPreferredAgeGroup | null>(null);
   const [selectedInterests, setSelectedInterests] = useState<string[]>(profile?.interests || []);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [conversation, setConversation] = useState<Conversation | null>(null);
@@ -109,6 +115,8 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const lastMsgMetaRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingWriteRef = useRef<number>(0);
+  const matchingInFlightRef = useRef<boolean>(false);
+  const activeSearchParamsRef = useRef<MatchSearchParams | null>(null);
 
   // Enforce adult-only lock if profile loads after initial render
   useEffect(() => {
@@ -132,38 +140,18 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     }
   }, [profile?.interests, phase]);
 
-  // Load saved private gender matching preferences & recent ended partner UIDs
+  // Load saved private matching preferences ONLY when explicitly configured by the user
   useEffect(() => {
     if (!profile?.uid) return;
     let active = true;
 
     fetchUserPrivateInfo(profile.uid)
       .then((info) => {
-        if (!active || !info) return;
+        if (!active || !info || !info.preferencesConfigured) return;
         if (info.gender) setGender(info.gender);
         if (info.preferredGender) setPreferredGender(info.preferredGender);
-      })
-      .catch(() => {});
-
-    fetchRecentUserConversations(profile.uid)
-      .then((convs) => {
-        if (!active) return;
-        const tenMinAgo = Date.now() - 10 * 60 * 1000;
-        const next = new Set<string>();
-        for (const c of convs) {
-          if (c.status !== 'ended') continue;
-          const endedAt = c.updatedAt?.toMillis?.() ?? c.createdAt?.toMillis?.() ?? 0;
-          if (endedAt >= tenMinAgo) {
-            const other = c.p1Uid === profile.uid ? c.p2Uid : c.p1Uid;
-            if (other) next.add(other);
-          }
-        }
-        if (next.size > 0) {
-          setRecentPartnerUids((prev) => {
-            const merged = new Set(prev);
-            next.forEach((uid) => merged.add(uid));
-            return merged;
-          });
+        if (info.preferredAgeGroup && profile.ageGroup !== '13-17') {
+          setPreferredAgeGroup(info.preferredAgeGroup);
         }
       })
       .catch(() => {});
@@ -171,7 +159,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     return () => {
       active = false;
     };
-  }, [profile?.uid]);
+  }, [profile?.uid, profile?.ageGroup]);
 
   // Attach streams to video elements whenever updated
   useEffect(() => {
@@ -227,11 +215,37 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     setPeerStatus('idle');
   }, []);
 
-  // Listen to own matchQueue doc while searching
+  // Listen to own matchQueue doc AND actively watch searching candidates so simultaneous enqueues match instantly
   useEffect(() => {
     if (!profile?.uid || phase !== 'searching') return;
     const queuePath = `matchQueue/${profile.uid}`;
-    const unsub = onSnapshot(
+    const myTier = ageTierFromAgeGroup(profile.ageGroup);
+    const effectiveChatMode: 'text' | 'video' =
+      chatMode === 'video' && isAdult ? 'video' : 'text';
+
+    let cancelled = false;
+
+    const runClaim = async (candidates?: MatchQueueEntry[], onlyClaimHigherUid = false) => {
+      const searchParams = activeSearchParamsRef.current;
+      if (!searchParams || cancelled || matchingInFlightRef.current) return;
+      matchingInFlightRef.current = true;
+      try {
+        const res = await attemptMatchFromQueue(searchParams, {
+          candidates,
+          onlyClaimHigherUid,
+        });
+        if (!cancelled && res?.status === 'matched') {
+          setPhase('connecting');
+          setActiveConvId(res.conversationId);
+        }
+      } catch {
+        // Non-fatal; retry loop will re-check cleanly
+      } finally {
+        matchingInFlightRef.current = false;
+      }
+    };
+
+    const unsubSelf = onSnapshot(
       doc(db, 'matchQueue', profile.uid),
       (snap) => {
         if (!snap.exists()) return;
@@ -246,8 +260,38 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
         handleFirestoreError(error, OperationType.GET, queuePath);
       }
     );
-    return unsub;
-  }, [profile?.uid, phase]);
+
+    const queueQuery = query(
+      collection(db, 'matchQueue'),
+      where('ageTier', '==', myTier),
+      where('status', '==', 'searching'),
+      where('chatMode', '==', effectiveChatMode),
+      limit(50)
+    );
+
+    const unsubPool = onSnapshot(
+      queueQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as MatchQueueEntry);
+        runClaim(list, true);
+      },
+      () => {
+        // Polling interval below serves as fallback if snapshot briefly reconnects
+      }
+    );
+
+    // Fallback polling loop eliminates simultaneous-enqueue deadlocks even if one client throttles
+    const retryTimer = window.setInterval(() => {
+      runClaim(undefined, false);
+    }, 2400);
+
+    return () => {
+      cancelled = true;
+      unsubSelf();
+      unsubPool();
+      window.clearInterval(retryTimer);
+    };
+  }, [profile?.uid, profile?.ageGroup, phase, chatMode, isAdult]);
 
   // Listen to active conversation document
   useEffect(() => {
@@ -470,9 +514,28 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     }
   };
 
+  const missingPreferences = useMemo(() => {
+    const missing: string[] = [];
+    if (!gender) missing.push('your gender');
+    if (!preferredGender) missing.push('preferred gender');
+    if (isAdult && !preferredAgeGroup) missing.push('preferred age group');
+    return missing;
+  }, [gender, preferredGender, isAdult, preferredAgeGroup]);
+
+  const effectivePreferredAgeGroup: PreferredAgeGroup | null = isAdult
+    ? preferredAgeGroup
+    : '13-17';
+
   const startSearching = useCallback(
     async (customAvoidUids?: Set<string>) => {
       if (!profile) return;
+      if (!gender || !preferredGender || (isAdult && !preferredAgeGroup)) {
+        setNotice({
+          type: 'warning',
+          text: 'Please select your gender, preferred matching gender, and preferred age group before starting.',
+        });
+        return;
+      }
       if (chatMode === 'video') {
         if (!isAdult) {
           setNotice({
@@ -490,6 +553,20 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
         }
       }
 
+      const params: MatchSearchParams = {
+        profile,
+        mode: matchMode,
+        chatMode: isAdult ? chatMode : 'text',
+        gender,
+        preferredGender,
+        preferredAgeGroup: isAdult ? (preferredAgeGroup as AdultPreferredAgeGroup) : '13-17',
+        initialCameraOn: cameraEnabled,
+        interests: selectedInterests,
+        blockedUids: blockedUidSet,
+        avoidUids: customAvoidUids ?? recentPartnerUids,
+      };
+      activeSearchParamsRef.current = params;
+
       closeRtcSession();
       setNotice(null);
       setMessages([]);
@@ -498,22 +575,13 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
       setPhase('searching');
 
       try {
-        const res = await joinQueueOrMatch({
-          profile,
-          mode: matchMode,
-          chatMode: isAdult ? chatMode : 'text',
-          gender,
-          preferredGender,
-          initialCameraOn: cameraEnabled,
-          interests: selectedInterests,
-          blockedUids: blockedUidSet,
-          avoidUids: customAvoidUids ?? recentPartnerUids,
-        });
+        const res = await joinQueueOrMatch(params);
         if (res.status === 'matched') {
           setPhase('connecting');
           setActiveConvId(res.conversationId);
         }
       } catch (err) {
+        activeSearchParamsRef.current = null;
         setPhase('idle');
         setNotice({ type: 'error', text: formatReadableFirestoreError(err) });
       }
@@ -525,6 +593,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
       matchMode,
       gender,
       preferredGender,
+      preferredAgeGroup,
       cameraEnabled,
       selectedInterests,
       blockedUidSet,
@@ -848,14 +917,16 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
               </div>
             )}
 
-            {/* Matching Preferences (Gender Selection) */}
+            {/* Matching Preferences (Required Gender & Adult 18+ Age Group Selection) */}
             <div className="pt-5 border-t border-white/5 space-y-3">
               <div>
                 <h2 className="font-display text-base font-semibold text-white">
                   Matching preferences
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Only mutually compatible members in cohort {profile.ageGroup} will be paired together.
+                  {isAdult
+                    ? 'Select all required preferences below. Adults can pick a specific 18+ age group or All (18+). Matches are enforced mutually.'
+                    : 'Select your gender and matching preference below. Teen accounts (13–17) stay strictly inside the teen cohort.'}
                 </p>
               </div>
               <GenderPreferenceSelector
@@ -863,6 +934,10 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                 preferredGender={preferredGender}
                 onChangeGender={setGender}
                 onChangePreferredGender={setPreferredGender}
+                preferredAgeGroup={preferredAgeGroup}
+                onChangePreferredAgeGroup={setPreferredAgeGroup}
+                showAgeGroup={isAdult}
+                showRequiredHints
                 compact
               />
             </div>
@@ -902,17 +977,28 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
 
             <div className="pt-5 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-2 text-xs text-slate-400">
-                <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span>
-                  {chatMode === 'video'
-                    ? 'Dual live WebRTC video · Side-by-side moderated text'
-                    : 'Automated moderation · Mutual preference matching'}
-                </span>
+                {missingPreferences.length > 0 ? (
+                  <>
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span className="text-amber-200">
+                      Select {missingPreferences.join(', ')} to start.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>
+                      {chatMode === 'video'
+                        ? 'Dual live WebRTC video · Side-by-side moderated text'
+                        : 'Automated moderation · Mutual preference matching'}
+                    </span>
+                  </>
+                )}
               </div>
 
               <button
                 type="button"
-                disabled={chatMode === 'video' && !localStream}
+                disabled={missingPreferences.length > 0 || (chatMode === 'video' && !localStream)}
                 onClick={() => startSearching()}
                 className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl strngr-gradient-btn text-white font-display font-semibold text-sm sm:text-base transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
               >
@@ -977,7 +1063,11 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             <p className="text-sm text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
               {phase === 'connecting'
                 ? 'Setting up a secure real-time Firestore session and WebRTC signaling.'
-                : `Cohort ${profile.ageGroup} · Matching with: ${formatGenderLabel(preferredGender)} · Waiting ${searchElapsed}s`}
+                : `Match: ${preferredGender ? formatGenderLabel(preferredGender) : '—'} · Ages: ${
+                    effectivePreferredAgeGroup
+                      ? formatAgeGroupPreferenceLabel(effectivePreferredAgeGroup)
+                      : '—'
+                  } · Searching live (${searchElapsed}s)`}
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -1004,10 +1094,10 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
               )}
             </div>
 
-            {phase === 'searching' && searchElapsed >= 8 && (
+            {phase === 'searching' && searchElapsed >= 10 && (
               <div className="mt-6 space-y-3 max-w-md mx-auto">
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  No mutually compatible match is waiting right now. Try selecting <span className="text-cyan-300 font-medium">All</span> in preferences, explore Group Rooms, or wait for another verified {profile.ageGroup} member to join.
+                  Still listening live for a mutually compatible match. If nobody matches right now, try selecting <span className="text-cyan-300 font-medium">All</span> for gender or <span className="text-cyan-300 font-medium">All (18+)</span> for age group, or check Group Rooms.
                 </p>
                 {recentPartnerUids.size > 0 && (
                   <button

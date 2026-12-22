@@ -83,7 +83,20 @@ export function formatReadableFirestoreError(error: unknown): string {
   try {
     const parsed = JSON.parse(raw) as FirestoreErrorInfo;
     if (parsed.error.toLowerCase().includes('permission')) {
-      return 'Action blocked by safety rules. Please verify you are signed in and permitted for this room.';
+      const p = parsed.path || '';
+      if (p.includes('private/info')) {
+        return 'Unable to save your private matching preferences. Please sign out, sign back in, and try again.';
+      }
+      if (p.includes('matchQueue')) {
+        return 'Unable to join the matching queue. Please refresh the page and verify your account is signed in.';
+      }
+      if (p.includes('conversations')) {
+        return 'Unable to access this conversation. Please verify you are a participant and signed in.';
+      }
+      if (p.includes('rooms')) {
+        return 'Action blocked by safety rules. Please verify you are signed in and permitted for this room.';
+      }
+      return 'Action blocked by safety rules. Please refresh the page and verify you are signed in.';
     }
     return parsed.error;
   } catch {

@@ -7,6 +7,8 @@ export type ChatPreference = 'random' | 'interests' | 'both';
 export type ChatMode = 'text' | 'video';
 export type Gender = 'male' | 'female' | 'others' | 'prefer_not_to_say';
 export type PreferredGender = 'male' | 'female' | 'others' | 'all';
+export type AdultPreferredAgeGroup = '18-24' | '25-34' | '35+' | 'all';
+export type PreferredAgeGroup = '13-17' | AdultPreferredAgeGroup;
 export type UserRole = 'user' | 'moderator' | 'admin';
 export type RoomTopic = 'general' | 'gaming' | 'music' | 'tech' | 'creative' | 'study' | 'movies' | 'late-night';
 export type ReportReason =
@@ -45,6 +47,8 @@ export interface UserPrivateInfo {
   ageGroup: AgeGroup;
   gender?: Gender;
   preferredGender?: PreferredGender;
+  preferredAgeGroup?: AdultPreferredAgeGroup;
+  preferencesConfigured?: boolean;
   termsAcceptedAt: Timestamp | null;
   safetyAcceptedAt: Timestamp | null;
   createdAt: Timestamp | null;
@@ -64,6 +68,8 @@ export interface MatchQueueEntry {
   displayName: string;
   avatarColor: AvatarColor;
   ageGroup: AgeGroup;
+  ageTier: AgeTier;
+  preferredAgeGroup: PreferredAgeGroup;
   interests: string[];
   mode: 'random' | 'interests';
   chatMode: ChatMode;

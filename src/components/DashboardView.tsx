@@ -31,6 +31,7 @@ import {
   updateUserProfile,
 } from '../services/strngrService';
 import type {
+  AdultPreferredAgeGroup,
   AvatarColor,
   ChatPreference,
   Conversation,
@@ -59,8 +60,9 @@ export function DashboardView() {
   const [allowTypingIndicator, setAllowTypingIndicator] = useState(profile?.allowTypingIndicator ?? true);
   const [strictModeration, setStrictModeration] = useState(profile?.strictModeration ?? true);
   const [allowGroupInvites, setAllowGroupInvites] = useState(profile?.allowGroupInvites ?? true);
-  const [gender, setGender] = useState<Gender>('prefer_not_to_say');
-  const [preferredGender, setPreferredGender] = useState<PreferredGender>('all');
+  const [gender, setGender] = useState<Gender | null>(null);
+  const [preferredGender, setPreferredGender] = useState<PreferredGender | null>(null);
+  const [preferredAgeGroup, setPreferredAgeGroup] = useState<AdultPreferredAgeGroup | null>(null);
 
   // Loaded records
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
@@ -88,13 +90,18 @@ export function DashboardView() {
     fetchUserPrivateInfo(user.uid)
       .then((info) => {
         setPrivateInfo(info);
-        if (info?.gender) setGender(info.gender);
-        if (info?.preferredGender) setPreferredGender(info.preferredGender);
+        if (info?.preferencesConfigured) {
+          if (info.gender) setGender(info.gender);
+          if (info.preferredGender) setPreferredGender(info.preferredGender);
+          if (info.preferredAgeGroup && profile?.ageGroup !== '13-17') {
+            setPreferredAgeGroup(info.preferredAgeGroup);
+          }
+        }
       })
       .catch(() => {});
     fetchUserReports(user.uid, isAdmin).then(setReports).catch(() => {});
     fetchRecentUserConversations(user.uid).then(setRecentConvs).catch(() => {});
-  }, [user?.uid, isAdmin, tab]);
+  }, [user?.uid, isAdmin, tab, profile?.ageGroup]);
 
   if (!profile || !user) return null;
 
@@ -155,15 +162,39 @@ export function DashboardView() {
     }
   };
 
+  const isAdult = profile.ageGroup !== '13-17';
+
   const handleSaveGenderPreferences = async () => {
     setFeedback(null);
+    if (!gender || !preferredGender || (isAdult && !preferredAgeGroup)) {
+      setFeedback({
+        type: 'error',
+        text: isAdult
+          ? 'Please select your gender, preferred gender, and preferred age group before saving.'
+          : 'Please select your gender and preferred matching gender before saving.',
+      });
+      return;
+    }
     setSaving(true);
     try {
-      await updateGenderPreferences(profile.uid, gender, preferredGender);
-      setPrivateInfo((prev) =>
-        prev ? { ...prev, gender, preferredGender } : prev
+      await updateGenderPreferences(
+        profile.uid,
+        gender,
+        preferredGender,
+        isAdult ? (preferredAgeGroup as AdultPreferredAgeGroup) : undefined
       );
-      setFeedback({ type: 'success', text: 'Gender & matching preferences saved privately.' });
+      setPrivateInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              gender,
+              preferredGender,
+              preferredAgeGroup: isAdult ? (preferredAgeGroup as AdultPreferredAgeGroup) : undefined,
+              preferencesConfigured: true,
+            }
+          : prev
+      );
+      setFeedback({ type: 'success', text: 'Matching preferences saved privately.' });
     } catch (err) {
       setFeedback({ type: 'error', text: formatReadableFirestoreError(err) });
     } finally {
@@ -623,13 +654,17 @@ export function DashboardView() {
                   preferredGender={preferredGender}
                   onChangeGender={setGender}
                   onChangePreferredGender={setPreferredGender}
+                  preferredAgeGroup={preferredAgeGroup}
+                  onChangePreferredAgeGroup={setPreferredAgeGroup}
+                  showAgeGroup={isAdult}
+                  showRequiredHints
                 />
 
                 <div className="pt-2 flex justify-end">
                   <button
                     type="button"
                     onClick={handleSaveGenderPreferences}
-                    disabled={saving}
+                    disabled={saving || !gender || !preferredGender || (isAdult && !preferredAgeGroup)}
                     className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl strngr-gradient-btn text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
                   >
                     {saving && <Loader2 className="w-4 h-4 animate-spin" />}

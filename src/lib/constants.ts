@@ -1,4 +1,14 @@
-import type { AgeGroup, AgeTier, AvatarColor, Gender, PreferredGender, ReportReason, RoomTopic } from '../types/strngr';
+import type {
+  AdultPreferredAgeGroup,
+  AgeGroup,
+  AgeTier,
+  AvatarColor,
+  Gender,
+  PreferredAgeGroup,
+  PreferredGender,
+  ReportReason,
+  RoomTopic,
+} from '../types/strngr';
 
 export const GENDER_OPTIONS: { id: Gender; label: string }[] = [
   { id: 'male', label: 'Male' },
@@ -14,6 +24,13 @@ export const PREFERRED_GENDER_OPTIONS: { id: PreferredGender; label: string; des
   { id: 'all', label: 'All', desc: 'Open to matching with any eligible gender' },
 ];
 
+export const ADULT_PREFERRED_AGE_OPTIONS: { id: AdultPreferredAgeGroup; label: string; desc: string }[] = [
+  { id: '18-24', label: '18–24', desc: 'Match with verified adults aged 18 to 24' },
+  { id: '25-34', label: '25–34', desc: 'Match with verified adults aged 25 to 34' },
+  { id: '35+', label: '35+', desc: 'Match with verified adults aged 35 and older' },
+  { id: 'all', label: 'All (18+)', desc: 'Open to all verified adult age groups (18+)' },
+];
+
 export function isGenderMatchCompatible(
   myGender: Gender,
   myPreferred: PreferredGender,
@@ -25,12 +42,39 @@ export function isGenderMatchCompatible(
   return iAcceptThem && theyAcceptMe;
 }
 
+export function isAgeGroupMatchCompatible(
+  myAgeGroup: AgeGroup,
+  myPreferredAge: PreferredAgeGroup,
+  theirAgeGroup: AgeGroup,
+  theirPreferredAge: PreferredAgeGroup
+): boolean {
+  if (myAgeGroup === '13-17' || theirAgeGroup === '13-17') {
+    return (
+      myAgeGroup === '13-17' &&
+      theirAgeGroup === '13-17' &&
+      myPreferredAge === '13-17' &&
+      theirPreferredAge === '13-17'
+    );
+  }
+  const iAcceptThem = myPreferredAge === 'all' || myPreferredAge === theirAgeGroup;
+  const theyAcceptMe = theirPreferredAge === 'all' || theirPreferredAge === myAgeGroup;
+  return iAcceptThem && theyAcceptMe;
+}
+
 export function formatGenderLabel(val: Gender | PreferredGender): string {
   if (val === 'male') return 'Male';
   if (val === 'female') return 'Female';
   if (val === 'others') return 'Others';
   if (val === 'all') return 'All';
   return 'Prefer not to say';
+}
+
+export function formatAgeGroupPreferenceLabel(val: PreferredAgeGroup): string {
+  if (val === '13-17') return '13–17';
+  if (val === '18-24') return '18–24';
+  if (val === '25-34') return '25–34';
+  if (val === '35+') return '35+';
+  return 'All (18+)';
 }
 
 export const STRNGR_LOGO_PATH = '/assets/aistudio/Neon_Gradient_Chat_Bubbles_09bf86a8.png';
