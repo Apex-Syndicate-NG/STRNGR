@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   ageTierFromAgeGroup,
+  isGenderMatchCompatible,
   sanitizeHandle,
   STARTER_ROOMS,
 } from '../lib/constants';
@@ -28,7 +29,9 @@ import type {
   ChatRoom,
   CommunityStats,
   Conversation,
+  Gender,
   MatchQueueEntry,
+  PreferredGender,
   ReportReason,
   RoomTopic,
   SafetyReport,
@@ -138,6 +141,8 @@ export async function createUserProfileWithVerification(params: {
     email: params.email.trim().slice(0, 160),
     birthYear: params.birthYear,
     ageGroup: params.ageGroup,
+    gender: 'prefer_not_to_say' as Gender,
+    preferredGender: 'all' as PreferredGender,
     termsAcceptedAt: serverTimestamp(),
     safetyAcceptedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
@@ -158,6 +163,23 @@ export async function createUserProfileWithVerification(params: {
   const created = await fetchUserProfile(params.uid);
   if (!created) throw new Error('Profile creation could not be verified.');
   return created;
+}
+
+export async function updateGenderPreferences(
+  uid: string,
+  gender: Gender,
+  preferredGender: PreferredGender
+): Promise<void> {
+  const path = `users/${uid}/private/info`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      gender,
+      preferredGender,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function updateUserProfile(
@@ -304,16 +326,29 @@ export async function updateReportStatus(reportId: string, status: SafetyReport[
   }
 }
 
-// ---------- Real-Time Matchmaking (Strictly Same Age Group & Chat Mode) ----------
+// ---------- Real-Time Matchmaking (Strictly Same Age Group, Chat Mode & Mutual Gender Prefs) ----------
 export async function joinQueueOrMatch(params: {
   profile: UserProfile;
   mode: 'random' | 'interests';
   chatMode: 'text' | 'video';
+  gender: Gender;
+  preferredGender: PreferredGender;
+  initialCameraOn?: boolean;
   interests: string[];
   blockedUids: Set<string>;
-  avoidUid?: string;
+  avoidUids?: Set<string>;
 }): Promise<{ status: 'matched'; conversationId: string } | { status: 'searching' }> {
-  const { profile, mode, chatMode, interests, blockedUids, avoidUid } = params;
+  const {
+    profile,
+    mode,
+    chatMode,
+    gender,
+    preferredGender,
+    initialCameraOn = true,
+    interests,
+    blockedUids,
+    avoidUids,
+  } = params;
   const cleanInterests = Array.from(new Set(interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))).slice(0, 10);
 
   // Enforce adult-only guard client-side as well as in Firestore security rules
@@ -324,6 +359,9 @@ export async function joinQueueOrMatch(params: {
     throw new Error('Random stranger video chat is available only for verified adult accounts (18+).');
   }
 
+  // Persist user's latest private gender preferences before joining queue
+  await updateGenderPreferences(profile.uid, gender, preferredGender);
+
   // Query active searching users in the EXACT SAME ageGroup and chatMode
   let candidates: MatchQueueEntry[] = [];
   try {
@@ -332,19 +370,25 @@ export async function joinQueueOrMatch(params: {
       where('ageGroup', '==', profile.ageGroup),
       where('status', '==', 'searching'),
       where('chatMode', '==', effectiveChatMode),
-      limit(25)
+      limit(40)
     );
     const snap = await getDocs(q);
     candidates = snap.docs
       .map((d) => d.data() as MatchQueueEntry)
-      .filter((entry) => entry.uid !== profile.uid && entry.uid !== avoidUid && !blockedUids.has(entry.uid));
+      .filter((entry) => {
+        if (entry.uid === profile.uid) return false;
+        if (blockedUids.has(entry.uid)) return false;
+        if (avoidUids && avoidUids.has(entry.uid)) return false;
+        const theirGender: Gender = entry.gender || 'prefer_not_to_say';
+        const theirPref: PreferredGender = entry.preferredGender || 'all';
+        return isGenderMatchCompatible(gender, preferredGender, theirGender, theirPref);
+      });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'matchQueue');
   }
 
-  // Score candidate match if interests mode is preferred
-  let chosen: MatchQueueEntry | null = null;
-  let shared: string[] = [];
+  // Score candidate matches and try claiming the best compatible one
+  const eligible: Array<{ entry: MatchQueueEntry; overlap: string[] }> = [];
 
   if (candidates.length > 0) {
     const lowerMine = new Set(cleanInterests.map((i) => i.toLowerCase()));
@@ -355,20 +399,15 @@ export async function joinQueueOrMatch(params: {
     scored.sort((a, b) => b.overlap.length - a.overlap.length);
 
     if (mode === 'interests' && cleanInterests.length > 0) {
-      const withOverlap = scored.find((s) => s.overlap.length > 0);
-      if (withOverlap) {
-        chosen = withOverlap.entry;
-        shared = withOverlap.overlap;
-      } else {
-        chosen = null;
+      for (const s of scored) {
+        if (s.overlap.length > 0) eligible.push(s);
       }
     } else {
-      chosen = scored[0].entry;
-      shared = scored[0].overlap;
+      eligible.push(...scored);
     }
   }
 
-  if (chosen) {
+  for (const { entry: chosen, overlap: shared } of eligible) {
     const conversationId = genId('conv');
     const batch = writeBatch(db);
 
@@ -378,9 +417,11 @@ export async function joinQueueOrMatch(params: {
       p1Uid: profile.uid,
       p1Name: profile.displayName.slice(0, 32),
       p1Color: profile.avatarColor,
+      p1CameraOn: initialCameraOn,
       p2Uid: chosen.uid,
       p2Name: chosen.displayName.slice(0, 32),
       p2Color: chosen.avatarColor,
+      p2CameraOn: true,
       ageGroup: profile.ageGroup,
       matchType: shared.length > 0 ? 'interests' : mode,
       chatMode: effectiveChatMode,
@@ -407,11 +448,11 @@ export async function joinQueueOrMatch(params: {
       await bumpCommunityStat('totalConversations');
       return { status: 'matched', conversationId };
     } catch {
-      // If another user raced and claimed `chosen`, fall back to enqueuing ourselves
+      // Candidate raced with another user or has blocked us; try the next eligible candidate
     }
   }
 
-  // Enqueue ourselves in the same ageGroup and chatMode
+  // Enqueue ourselves in the same ageGroup, chatMode, and private gender prefs
   const queueRef = doc(db, 'matchQueue', profile.uid);
   try {
     const existingSnap = await getDoc(queueRef);
@@ -420,6 +461,8 @@ export async function joinQueueOrMatch(params: {
         interests: cleanInterests,
         mode,
         chatMode: effectiveChatMode,
+        gender,
+        preferredGender,
         status: 'searching',
         conversationId: '',
         matchedWithUid: '',
@@ -434,6 +477,8 @@ export async function joinQueueOrMatch(params: {
         interests: cleanInterests,
         mode,
         chatMode: effectiveChatMode,
+        gender,
+        preferredGender,
         status: 'searching',
         conversationId: '',
         matchedWithUid: '',
@@ -446,6 +491,21 @@ export async function joinQueueOrMatch(params: {
   }
 
   return { status: 'searching' };
+}
+
+export async function setConversationCameraState(
+  conversationId: string,
+  isP1: boolean,
+  cameraOn: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      [isP1 ? 'p1CameraOn' : 'p2CameraOn']: cameraOn,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if conversation already ended
+  }
 }
 
 export async function leaveMatchQueue(uid: string): Promise<void> {

@@ -39,6 +39,8 @@
         "email": { "type": "string", "minLength": 0, "maxLength": 160 },
         "birthYear": { "type": "integer" },
         "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
+        "gender": { "type": "string", "enum": ["male", "female", "others", "prefer_not_to_say"] },
+        "preferredGender": { "type": "string", "enum": ["male", "female", "others", "all"] },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
         "safetyAcceptedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -71,6 +73,8 @@
         "interests": { "type": "array" },
         "mode": { "type": "string", "enum": ["random", "interests"] },
         "chatMode": { "type": "string", "enum": ["text", "video"] },
+        "gender": { "type": "string", "enum": ["male", "female", "others", "prefer_not_to_say"] },
+        "preferredGender": { "type": "string", "enum": ["male", "female", "others", "all"] },
         "status": { "type": "string", "enum": ["searching", "matched"] },
         "conversationId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "matchedWithUid": { "type": "string", "minLength": 0, "maxLength": 128 },
@@ -79,7 +83,7 @@
       },
       "required": [
         "uid", "displayName", "avatarColor", "ageGroup", "interests",
-        "mode", "chatMode", "status", "conversationId", "matchedWithUid", "createdAt", "updatedAt"
+        "mode", "chatMode", "gender", "preferredGender", "status", "conversationId", "matchedWithUid", "createdAt", "updatedAt"
       ]
     },
     "Conversation": {
@@ -92,9 +96,11 @@
         "p1Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "p1Name": { "type": "string", "minLength": 2, "maxLength": 32 },
         "p1Color": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "p1CameraOn": { "type": "boolean" },
         "p2Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "p2Name": { "type": "string", "minLength": 2, "maxLength": 32 },
         "p2Color": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "p2CameraOn": { "type": "boolean" },
         "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
         "matchType": { "type": "string", "enum": ["random", "interests"] },
         "chatMode": { "type": "string", "enum": ["text", "video"] },

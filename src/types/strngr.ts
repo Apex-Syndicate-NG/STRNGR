@@ -5,6 +5,8 @@ export type AgeGroup = '13-17' | '18-24' | '25-34' | '35+';
 export type AgeTier = 'teen' | 'adult';
 export type ChatPreference = 'random' | 'interests' | 'both';
 export type ChatMode = 'text' | 'video';
+export type Gender = 'male' | 'female' | 'others' | 'prefer_not_to_say';
+export type PreferredGender = 'male' | 'female' | 'others' | 'all';
 export type UserRole = 'user' | 'moderator' | 'admin';
 export type RoomTopic = 'general' | 'gaming' | 'music' | 'tech' | 'creative' | 'study' | 'movies' | 'late-night';
 export type ReportReason =
@@ -41,6 +43,8 @@ export interface UserPrivateInfo {
   email: string;
   birthYear: number;
   ageGroup: AgeGroup;
+  gender?: Gender;
+  preferredGender?: PreferredGender;
   termsAcceptedAt: Timestamp | null;
   safetyAcceptedAt: Timestamp | null;
   createdAt: Timestamp | null;
@@ -63,6 +67,8 @@ export interface MatchQueueEntry {
   interests: string[];
   mode: 'random' | 'interests';
   chatMode: ChatMode;
+  gender: Gender;
+  preferredGender: PreferredGender;
   status: 'searching' | 'matched';
   conversationId: string;
   matchedWithUid: string;
@@ -76,9 +82,11 @@ export interface Conversation {
   p1Uid: string;
   p1Name: string;
   p1Color: AvatarColor;
+  p1CameraOn?: boolean;
   p2Uid: string;
   p2Name: string;
   p2Color: AvatarColor;
+  p2CameraOn?: boolean;
   ageGroup: AgeGroup;
   matchType: 'random' | 'interests';
   chatMode?: ChatMode;

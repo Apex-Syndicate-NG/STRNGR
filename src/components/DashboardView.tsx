@@ -26,6 +26,7 @@ import {
   fetchUserPrivateInfo,
   fetchUserReports,
   unblockUserAccount,
+  updateGenderPreferences,
   updateReportStatus,
   updateUserProfile,
 } from '../services/strngrService';
@@ -33,9 +34,12 @@ import type {
   AvatarColor,
   ChatPreference,
   Conversation,
+  Gender,
+  PreferredGender,
   SafetyReport,
   UserPrivateInfo,
 } from '../types/strngr';
+import { GenderPreferenceSelector } from './GenderPreferenceSelector';
 
 type DashboardTab = 'profile' | 'preferences' | 'safety' | 'account';
 
@@ -55,6 +59,8 @@ export function DashboardView() {
   const [allowTypingIndicator, setAllowTypingIndicator] = useState(profile?.allowTypingIndicator ?? true);
   const [strictModeration, setStrictModeration] = useState(profile?.strictModeration ?? true);
   const [allowGroupInvites, setAllowGroupInvites] = useState(profile?.allowGroupInvites ?? true);
+  const [gender, setGender] = useState<Gender>('prefer_not_to_say');
+  const [preferredGender, setPreferredGender] = useState<PreferredGender>('all');
 
   // Loaded records
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
@@ -79,7 +85,13 @@ export function DashboardView() {
 
   useEffect(() => {
     if (!user?.uid) return;
-    fetchUserPrivateInfo(user.uid).then(setPrivateInfo).catch(() => {});
+    fetchUserPrivateInfo(user.uid)
+      .then((info) => {
+        setPrivateInfo(info);
+        if (info?.gender) setGender(info.gender);
+        if (info?.preferredGender) setPreferredGender(info.preferredGender);
+      })
+      .catch(() => {});
     fetchUserReports(user.uid, isAdmin).then(setReports).catch(() => {});
     fetchRecentUserConversations(user.uid).then(setRecentConvs).catch(() => {});
   }, [user?.uid, isAdmin, tab]);
@@ -136,6 +148,22 @@ export function DashboardView() {
       });
       refreshProfile();
       setFeedback({ type: 'success', text: 'Chat & safety preferences saved.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: formatReadableFirestoreError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveGenderPreferences = async () => {
+    setFeedback(null);
+    setSaving(true);
+    try {
+      await updateGenderPreferences(profile.uid, gender, preferredGender);
+      setPrivateInfo((prev) =>
+        prev ? { ...prev, gender, preferredGender } : prev
+      );
+      setFeedback({ type: 'success', text: 'Gender & matching preferences saved privately.' });
     } catch (err) {
       setFeedback({ type: 'error', text: formatReadableFirestoreError(err) });
     } finally {
@@ -579,6 +607,34 @@ export function DashboardView() {
                       {user.providerData.map((p) => p.providerId).join(', ') || 'Authenticated'}
                     </span>
                   </div>
+                </div>
+              </div>
+
+              <div className="strngr-card rounded-2xl p-6 sm:p-8 space-y-5">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-white">Matching preferences</h2>
+                  <p className="text-sm text-slate-400 mt-1">
+                    Choose your gender and who you want to be matched with. Saved privately and synced across sessions.
+                  </p>
+                </div>
+
+                <GenderPreferenceSelector
+                  gender={gender}
+                  preferredGender={preferredGender}
+                  onChangeGender={setGender}
+                  onChangePreferredGender={setPreferredGender}
+                />
+
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveGenderPreferences}
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl strngr-gradient-btn text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Save Matching Preferences
+                  </button>
                 </div>
               </div>
 

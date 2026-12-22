@@ -26,7 +26,12 @@ import {
 } from 'lucide-react';
 import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
-import { avatarGradientClass, CURATED_INTERESTS, formatShortTime } from '../lib/constants';
+import {
+  avatarGradientClass,
+  CURATED_INTERESTS,
+  formatGenderLabel,
+  formatShortTime,
+} from '../lib/constants';
 import { db, formatReadableFirestoreError, handleFirestoreError, OperationType } from '../lib/firebase';
 import { moderateOutgoingMessage, shouldHideMessage } from '../lib/moderation';
 import {
@@ -38,13 +43,24 @@ import {
 import {
   blockUserAccount,
   endConversation,
+  fetchRecentUserConversations,
+  fetchUserPrivateInfo,
   joinQueueOrMatch,
   leaveMatchQueue,
   sendDirectMessage,
+  setConversationCameraState,
   setConversationTyping,
 } from '../services/strngrService';
-import type { ChatMode, Conversation, DirectMessage, MatchQueueEntry } from '../types/strngr';
+import type {
+  ChatMode,
+  Conversation,
+  DirectMessage,
+  Gender,
+  MatchQueueEntry,
+  PreferredGender,
+} from '../types/strngr';
 import { BrandLogo } from './BrandLogo';
+import { GenderPreferenceSelector } from './GenderPreferenceSelector';
 import { MediaPermissionGate } from './MediaPermissionGate';
 import { ReportModal } from './ReportModal';
 
@@ -63,6 +79,8 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const [matchMode, setMatchMode] = useState<'random' | 'interests'>(
     profile?.chatPreference === 'interests' ? 'interests' : 'random'
   );
+  const [gender, setGender] = useState<Gender>('prefer_not_to_say');
+  const [preferredGender, setPreferredGender] = useState<PreferredGender>('all');
   const [selectedInterests, setSelectedInterests] = useState<string[]>(profile?.interests || []);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [conversation, setConversation] = useState<Conversation | null>(null);
@@ -71,7 +89,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<{ type: 'info' | 'warning' | 'error'; text: string } | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
-  const [lastPartnerUid, setLastPartnerUid] = useState<string | undefined>(undefined);
+  const [recentPartnerUids, setRecentPartnerUids] = useState<Set<string>>(() => new Set());
   const [searchElapsed, setSearchElapsed] = useState(0);
 
   // WebRTC & local media state
@@ -86,7 +104,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const rtcHandleRef = useRef<VideoSessionHandle | null>(null);
   const videoStageRef = useRef<HTMLDivElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localPiPRef = useRef<HTMLVideoElement | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastMsgMetaRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const typingTimerRef = useRef<number | null>(null);
@@ -114,6 +132,47 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     }
   }, [profile?.interests, phase]);
 
+  // Load saved private gender matching preferences & recent ended partner UIDs
+  useEffect(() => {
+    if (!profile?.uid) return;
+    let active = true;
+
+    fetchUserPrivateInfo(profile.uid)
+      .then((info) => {
+        if (!active || !info) return;
+        if (info.gender) setGender(info.gender);
+        if (info.preferredGender) setPreferredGender(info.preferredGender);
+      })
+      .catch(() => {});
+
+    fetchRecentUserConversations(profile.uid)
+      .then((convs) => {
+        if (!active) return;
+        const tenMinAgo = Date.now() - 10 * 60 * 1000;
+        const next = new Set<string>();
+        for (const c of convs) {
+          if (c.status !== 'ended') continue;
+          const endedAt = c.updatedAt?.toMillis?.() ?? c.createdAt?.toMillis?.() ?? 0;
+          if (endedAt >= tenMinAgo) {
+            const other = c.p1Uid === profile.uid ? c.p2Uid : c.p1Uid;
+            if (other) next.add(other);
+          }
+        }
+        if (next.size > 0) {
+          setRecentPartnerUids((prev) => {
+            const merged = new Set(prev);
+            next.forEach((uid) => merged.add(uid));
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [profile?.uid]);
+
   // Attach streams to video elements whenever updated
   useEffect(() => {
     const el = remoteVideoRef.current;
@@ -124,10 +183,10 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     } else {
       el.srcObject = null;
     }
-  }, [remoteStream, phase]);
+  }, [remoteStream, phase, conversation?.id]);
 
   useEffect(() => {
-    const el = localPiPRef.current;
+    const el = localVideoRef.current;
     if (!el) return;
     if (localStream) {
       el.srcObject = localStream;
@@ -135,7 +194,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     } else {
       el.srcObject = null;
     }
-  }, [localStream, phase]);
+  }, [localStream, phase, conversation?.id]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -263,6 +322,13 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     };
   }, [conversation, profile]);
 
+  const isP1 = Boolean(conversation && profile && conversation.p1Uid === profile.uid);
+  const partnerCameraOn = conversation
+    ? isP1
+      ? conversation.p2CameraOn ?? true
+      : conversation.p1CameraOn ?? true
+    : true;
+
   const isVideoSession = Boolean(
     isAdult && (conversation?.chatMode === 'video' || (chatMode === 'video' && !conversation))
   );
@@ -368,6 +434,9 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     localStreamRef.current?.getVideoTracks().forEach((track) => {
       track.enabled = next;
     });
+    if (activeConvId && conversation?.status === 'active' && profile) {
+      setConversationCameraState(activeConvId, conversation.p1Uid === profile.uid, next);
+    }
   };
 
   const handleToggleMic = () => {
@@ -402,7 +471,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   };
 
   const startSearching = useCallback(
-    async (avoidUid?: string) => {
+    async (customAvoidUids?: Set<string>) => {
       if (!profile) return;
       if (chatMode === 'video') {
         if (!isAdult) {
@@ -433,9 +502,12 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
           profile,
           mode: matchMode,
           chatMode: isAdult ? chatMode : 'text',
+          gender,
+          preferredGender,
+          initialCameraOn: cameraEnabled,
           interests: selectedInterests,
           blockedUids: blockedUidSet,
-          avoidUid,
+          avoidUids: customAvoidUids ?? recentPartnerUids,
         });
         if (res.status === 'matched') {
           setPhase('connecting');
@@ -446,7 +518,19 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
         setNotice({ type: 'error', text: formatReadableFirestoreError(err) });
       }
     },
-    [profile, chatMode, isAdult, matchMode, selectedInterests, blockedUidSet, closeRtcSession]
+    [
+      profile,
+      chatMode,
+      isAdult,
+      matchMode,
+      gender,
+      preferredGender,
+      cameraEnabled,
+      selectedInterests,
+      blockedUidSet,
+      recentPartnerUids,
+      closeRtcSession,
+    ]
   );
 
   const cancelSearch = async () => {
@@ -456,8 +540,19 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     setNotice(null);
   };
 
+  const rememberPartnerUid = (uid?: string) => {
+    if (!uid) return;
+    setRecentPartnerUids((prev) => {
+      const next = new Set(prev);
+      next.add(uid);
+      return next;
+    });
+  };
+
   const handleEndConversation = async () => {
+    const prevPartnerUid = partner?.uid;
     closeRtcSession();
+    rememberPartnerUid(prevPartnerUid);
     if (!activeConvId || !profile || conversation?.status === 'ended') {
       setPhase('ended');
       return;
@@ -472,6 +567,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   };
 
   const handleExitToLobby = async () => {
+    rememberPartnerUid(partner?.uid);
     closeRtcSession();
     if (activeConvId && profile && conversation?.status === 'active') {
       try {
@@ -497,8 +593,16 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
         // Proceed to next match cleanly
       }
     }
-    setLastPartnerUid(prevPartnerUid);
-    await startSearching(prevPartnerUid);
+    const nextAvoid = new Set(recentPartnerUids);
+    if (prevPartnerUid) nextAvoid.add(prevPartnerUid);
+    setRecentPartnerUids(nextAvoid);
+    await startSearching(nextAvoid);
+  };
+
+  const handleResetSkipsAndSearch = async () => {
+    const empty = new Set<string>();
+    setRecentPartnerUids(empty);
+    await startSearching(empty);
   };
 
   const handleQuickBlock = async () => {
@@ -599,7 +703,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     <div
       className={`mx-auto px-4 sm:px-6 py-4 sm:py-6 ${
         (phase === 'connected' || phase === 'ended') && isVideoSession
-          ? 'max-w-[1440px]'
+          ? 'max-w-[1560px]'
           : 'max-w-5xl'
       }`}
     >
@@ -744,8 +848,27 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
               </div>
             )}
 
+            {/* Matching Preferences (Gender Selection) */}
+            <div className="pt-5 border-t border-white/5 space-y-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-white">
+                  Matching preferences
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Only mutually compatible members in cohort {profile.ageGroup} will be paired together.
+                </p>
+              </div>
+              <GenderPreferenceSelector
+                gender={gender}
+                preferredGender={preferredGender}
+                onChangeGender={setGender}
+                onChangePreferredGender={setPreferredGender}
+                compact
+              />
+            </div>
+
             {/* Interests */}
-            <div>
+            <div className="pt-5 border-t border-white/5">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-slate-300">
                   {matchMode === 'interests'
@@ -782,15 +905,15 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                 <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
                 <span>
                   {chatMode === 'video'
-                    ? 'Encrypted WebRTC peer stream · Side-by-side moderated text'
-                    : 'Automated moderation · No contact info or location shared'}
+                    ? 'Dual live WebRTC video · Side-by-side moderated text'
+                    : 'Automated moderation · Mutual preference matching'}
                 </span>
               </div>
 
               <button
                 type="button"
                 disabled={chatMode === 'video' && !localStream}
-                onClick={() => startSearching(lastPartnerUid)}
+                onClick={() => startSearching()}
                 className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl strngr-gradient-btn text-white font-display font-semibold text-sm sm:text-base transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
               >
                 {chatMode === 'video' ? <Video className="w-4 h-4" /> : <Compass className="w-4 h-4" />}
@@ -810,11 +933,11 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             transition={{ duration: 0.25 }}
             className="strngr-card rounded-2xl p-8 sm:p-14 text-center relative overflow-hidden"
           >
-            {/* Show own PiP while searching in video mode so user feels ready */}
+            {/* Show own live preview while searching in video mode */}
             {chatMode === 'video' && localStream && (
               <div className="hidden sm:block absolute bottom-5 right-5 w-44 aspect-video rounded-xl overflow-hidden border border-violet-300/30 bg-[#06060e] shadow-xl">
                 <video
-                  ref={localPiPRef}
+                  ref={localVideoRef}
                   autoPlay
                   playsInline
                   muted
@@ -845,7 +968,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
               {phase === 'connecting'
                 ? chatMode === 'video'
-                  ? 'Connecting video session...'
+                  ? 'Connecting dual video session...'
                   : 'Connecting you now...'
                 : chatMode === 'video'
                 ? 'Searching for a video partner...'
@@ -854,7 +977,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             <p className="text-sm text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
               {phase === 'connecting'
                 ? 'Setting up a secure real-time Firestore session and WebRTC signaling.'
-                : `Matching inside verified cohort ${profile.ageGroup} · Waiting ${searchElapsed}s`}
+                : `Cohort ${profile.ageGroup} · Matching with: ${formatGenderLabel(preferredGender)} · Waiting ${searchElapsed}s`}
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -864,7 +987,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                     onClick={cancelSearch}
                     className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-medium transition-colors cursor-pointer"
                   >
-                    Stop Searching
+                    Change Preferences
                   </button>
                   <button
                     onClick={onOpenRooms}
@@ -881,15 +1004,26 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
               )}
             </div>
 
-            {phase === 'searching' && searchElapsed >= 10 && (
-              <p className="mt-6 text-xs text-slate-500 max-w-md mx-auto">
-                STRNGR never simulates strangers with prerecorded videos or bots. Open a second verified {profile.ageGroup} account in another tab or device to test live {chatMode} pairing.
-              </p>
+            {phase === 'searching' && searchElapsed >= 8 && (
+              <div className="mt-6 space-y-3 max-w-md mx-auto">
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  No mutually compatible match is waiting right now. Try selecting <span className="text-cyan-300 font-medium">All</span> in preferences, explore Group Rooms, or wait for another verified {profile.ageGroup} member to join.
+                </p>
+                {recentPartnerUids.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetSkipsAndSearch}
+                    className="text-xs font-medium text-violet-300 hover:text-cyan-300 underline underline-offset-4 cursor-pointer"
+                  >
+                    Allow recently disconnected partners (blocked users stay excluded)
+                  </button>
+                )}
+              </div>
             )}
           </motion.div>
         )}
 
-        {/* ---------- CONNECTED / ENDED: 70/30 Video-First OR Text-Only Layout ---------- */}
+        {/* ---------- CONNECTED / ENDED: Dual Side-by-Side Video + Persistent Chat Panel ---------- */}
         {(phase === 'connected' || phase === 'ended') && conversation && partner && (
           <motion.div
             key="connected"
@@ -898,230 +1032,292 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             transition={{ duration: 0.25 }}
             className={
               conversation.chatMode === 'video' && isAdult
-                ? 'grid grid-cols-1 lg:grid-cols-10 gap-4 lg:h-[calc(100vh-6.75rem)] lg:min-h-[540px] lg:max-h-[860px]'
+                ? 'flex flex-col lg:flex-row gap-4 lg:h-[calc(100vh-6.75rem)] lg:min-h-[560px] lg:max-h-[860px]'
                 : 'strngr-card rounded-2xl overflow-hidden flex flex-col h-[calc(100vh-8.5rem)] min-h-[500px] max-h-[820px]'
             }
           >
-            {/* ===== VIDEO STAGE (~70% desktop width) ===== */}
+            {/* ===== DUAL VIDEO WORKSPACE (Stranger Primary + Your Live Camera Side-by-Side) ===== */}
             {conversation.chatMode === 'video' && isAdult && (
               <div
                 ref={videoStageRef}
-                className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-violet-300/20 bg-[#05050d] min-h-[320px] sm:min-h-[420px] lg:min-h-0 flex items-center justify-center shadow-[0_0_40px_rgba(124,58,237,0.14)]"
+                className={`flex-1 min-w-0 flex flex-col gap-3 ${
+                  isFullscreen ? 'bg-[#080812] p-4 h-screen w-screen' : ''
+                }`}
               >
-                {/* Remote Video Stream */}
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  className={`w-full h-full object-cover transition-opacity duration-300 ${
-                    remoteStream && peerStatus === 'connected' ? 'opacity-100' : 'opacity-0'
-                  }`}
-                />
-
-                {/* Real connection / ended overlay (never fake video!) */}
-                {(!remoteStream || peerStatus !== 'connected' || conversation.status === 'ended') && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-[#090a18] via-[#070711] to-[#0b0d1f]">
-                    {conversation.status === 'ended' ? (
-                      <div className="space-y-4 max-w-sm">
-                        <div className="w-16 h-16 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto">
-                          <PhoneOff className="w-7 h-7 text-slate-400" />
-                        </div>
-                        <h3 className="font-display text-xl font-bold text-white">
-                          {conversation.endedByUid === profile.uid
-                            ? 'You ended the video chat'
-                            : `${partner.name} left the chat`}
-                        </h3>
-                        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                          <button
-                            onClick={handleNextConversation}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl strngr-gradient-btn text-white text-sm font-semibold cursor-pointer"
-                          >
-                            <SkipForward className="w-4 h-4" />
-                            Next Participant
-                          </button>
-                          <button
-                            onClick={handleExitToLobby}
-                            className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-sm font-medium cursor-pointer"
-                          >
-                            Back to Setup
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-4 max-w-sm">
-                        <div className="relative w-24 h-24 mx-auto flex items-center justify-center">
-                          <motion.div
-                            animate={{ scale: [1, 1.35, 1], opacity: [0.4, 0.08, 0.4] }}
-                            transition={{ duration: 1.8, repeat: Infinity }}
-                            className="absolute inset-0 rounded-full border border-cyan-400/50"
-                          />
-                          <div
-                            className={`h-16 w-16 rounded-2xl bg-gradient-to-br ${avatarGradientClass(
-                              partner.color
-                            )} flex items-center justify-center font-display text-2xl font-bold text-white`}
-                          >
-                            {partner.name[0]?.toUpperCase() || 'S'}
-                          </div>
-                        </div>
-                        <div>
-                          <p className="font-display text-lg font-bold text-white">{partner.name}</p>
-                          <p className="text-xs text-cyan-300 mt-1 flex items-center justify-center gap-2">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            {peerStatus === 'failed'
-                              ? 'Unable to reach peer video — try Next or keep texting'
-                              : peerStatus === 'disconnected'
-                              ? 'Connection interrupted — trying to reconnect'
-                              : 'Establishing direct WebRTC video stream...'}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Top Partner Identity & Real Connection Status Bar */}
-                <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-                  <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#080812]/75 backdrop-blur-md border border-white/10 pointer-events-auto">
-                    <span
-                      className={`h-2 w-2 rounded-full shrink-0 ${
-                        conversation.status === 'ended'
-                          ? 'bg-slate-500'
-                          : peerStatus === 'connected'
-                          ? 'bg-emerald-400'
-                          : peerStatus === 'failed'
-                          ? 'bg-rose-400'
-                          : 'bg-amber-400'
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.28fr_1fr] gap-3 flex-1 min-h-0">
+                  {/* Primary Panel: Stranger's Live WebRTC Video */}
+                  <div className="relative rounded-2xl overflow-hidden border border-violet-300/20 bg-[#05050d] min-h-[250px] sm:min-h-[320px] lg:min-h-0 flex items-center justify-center shadow-[0_0_40px_rgba(124,58,237,0.14)]">
+                    <video
+                      ref={remoteVideoRef}
+                      autoPlay
+                      playsInline
+                      className={`w-full h-full object-cover transition-opacity duration-300 ${
+                        remoteStream &&
+                        peerStatus === 'connected' &&
+                        partnerCameraOn &&
+                        conversation.status === 'active'
+                          ? 'opacity-100'
+                          : 'opacity-0'
                       }`}
-                      aria-hidden="true"
                     />
-                    <span className="text-sm font-semibold text-white truncate max-w-[140px]">
-                      {partner.name}
-                    </span>
-                    <span className="text-[11px] text-slate-300 hidden sm:inline">
-                      · {conversation.status === 'ended' ? 'Ended' : connectionLabel}
-                    </span>
-                  </div>
 
-                  <div className="inline-flex items-center gap-1.5 pointer-events-auto">
-                    <button
-                      onClick={handleQuickBlock}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#080812]/75 hover:bg-rose-600/35 backdrop-blur-md border border-white/10 text-xs text-slate-200 hover:text-rose-100 transition-colors cursor-pointer"
-                      title="Block participant"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Block</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Floating Local Camera Picture-in-Picture */}
-                <div className="absolute bottom-20 right-3 sm:right-4 w-28 sm:w-44 aspect-video rounded-xl overflow-hidden border border-violet-300/35 bg-[#080812] shadow-2xl z-10">
-                  <video
-                    ref={localPiPRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className={`w-full h-full object-cover -scale-x-100 transition-opacity ${
-                      localStream && cameraEnabled ? 'opacity-100' : 'opacity-0'
-                    }`}
-                  />
-                  {(!localStream || !cameraEnabled) && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#0b0c1c]">
-                      <CameraOff className="w-4 h-4 text-slate-500" />
-                      <span className="text-[10px] text-slate-400">Camera off</span>
-                    </div>
-                  )}
-                  <span className="absolute bottom-1 left-2 text-[10px] font-medium text-white/90 drop-shadow">
-                    You
-                  </span>
-                </div>
-
-                {/* Floating Video Control Bar */}
-                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-2xl bg-[#080812]/82 backdrop-blur-xl border border-violet-300/20 shadow-[0_8px_32px_rgba(0,0,0,0.65)] z-20 max-w-[calc(100%-1.5rem)]">
-                  <button
-                    type="button"
-                    onClick={handleToggleMic}
-                    className={`h-10 w-10 sm:h-11 sm:w-11 rounded-xl inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer ${
-                      micEnabled
-                        ? 'bg-white/10 hover:bg-white/20 text-white'
-                        : 'bg-rose-500/30 hover:bg-rose-500/40 text-rose-100 border border-rose-400/40'
-                    }`}
-                    title={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
-                    aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
-                  >
-                    {micEnabled ? <Mic className="w-4 h-4 sm:w-5 sm:h-5" /> : <MicOff className="w-4 h-4 sm:w-5 sm:h-5" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleCamera}
-                    className={`h-10 w-10 sm:h-11 sm:w-11 rounded-xl inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer ${
-                      cameraEnabled
-                        ? 'bg-white/10 hover:bg-white/20 text-white'
-                        : 'bg-rose-500/30 hover:bg-rose-500/40 text-rose-100 border border-rose-400/40'
-                    }`}
-                    title={cameraEnabled ? 'Turn off camera' : 'Turn on camera'}
-                    aria-label={cameraEnabled ? 'Turn off camera' : 'Turn on camera'}
-                  >
-                    {cameraEnabled ? (
-                      <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
-                    ) : (
-                      <CameraOff className="w-4 h-4 sm:w-5 sm:h-5" />
+                    {/* Real connection, camera-off, or ended overlay */}
+                    {(!remoteStream ||
+                      peerStatus !== 'connected' ||
+                      !partnerCameraOn ||
+                      conversation.status === 'ended') && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-[#090a18] via-[#070711] to-[#0b0d1f]">
+                        {conversation.status === 'ended' ? (
+                          <div className="space-y-4 max-w-sm">
+                            <div className="w-16 h-16 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto">
+                              <PhoneOff className="w-7 h-7 text-slate-400" />
+                            </div>
+                            <h3 className="font-display text-xl font-bold text-white">
+                              {conversation.endedByUid === profile.uid
+                                ? 'You ended the video chat'
+                                : `${partner.name} left the chat`}
+                            </h3>
+                            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                              <button
+                                onClick={handleNextConversation}
+                                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl strngr-gradient-btn text-white text-sm font-semibold cursor-pointer"
+                              >
+                                <SkipForward className="w-4 h-4" />
+                                Next Participant
+                              </button>
+                              <button
+                                onClick={handleExitToLobby}
+                                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-sm font-medium cursor-pointer"
+                              >
+                                Change Preferences
+                              </button>
+                            </div>
+                          </div>
+                        ) : remoteStream && peerStatus === 'connected' && !partnerCameraOn ? (
+                          <div className="space-y-3">
+                            <div
+                              className={`h-16 w-16 rounded-2xl bg-gradient-to-br ${avatarGradientClass(
+                                partner.color
+                              )} flex items-center justify-center font-display text-2xl font-bold text-white mx-auto opacity-85`}
+                            >
+                              {partner.name[0]?.toUpperCase() || 'S'}
+                            </div>
+                            <div>
+                              <p className="font-display text-base font-bold text-white">{partner.name}</p>
+                              <p className="text-xs text-slate-400 mt-1 inline-flex items-center gap-1.5">
+                                <CameraOff className="w-3.5 h-3.5" />
+                                Camera is turned off
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-4 max-w-sm">
+                            <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                              <motion.div
+                                animate={{ scale: [1, 1.35, 1], opacity: [0.4, 0.08, 0.4] }}
+                                transition={{ duration: 1.8, repeat: Infinity }}
+                                className="absolute inset-0 rounded-full border border-cyan-400/50"
+                              />
+                              <div
+                                className={`h-14 w-14 rounded-2xl bg-gradient-to-br ${avatarGradientClass(
+                                  partner.color
+                                )} flex items-center justify-center font-display text-xl font-bold text-white`}
+                              >
+                                {partner.name[0]?.toUpperCase() || 'S'}
+                              </div>
+                            </div>
+                            <div>
+                              <p className="font-display text-lg font-bold text-white">{partner.name}</p>
+                              <p className="text-xs text-cyan-300 mt-1 flex items-center justify-center gap-2">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                {peerStatus === 'failed'
+                                  ? 'Unable to reach peer video — try Next or keep texting'
+                                  : peerStatus === 'disconnected'
+                                  ? 'Connection interrupted — trying to reconnect'
+                                  : 'Connecting participant camera...'}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
-                  </button>
 
-                  <span className="h-6 w-px bg-white/10 mx-0.5" aria-hidden="true" />
+                    {/* Top Stranger Identity & Block Button */}
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#080812]/78 backdrop-blur-md border border-white/10 pointer-events-auto">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${
+                            conversation.status === 'ended'
+                              ? 'bg-slate-500'
+                              : peerStatus === 'connected'
+                              ? 'bg-emerald-400'
+                              : peerStatus === 'failed'
+                              ? 'bg-rose-400'
+                              : 'bg-amber-400'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs sm:text-sm font-semibold text-white truncate max-w-[140px]">
+                          {partner.name}
+                        </span>
+                        <span className="text-[11px] text-slate-300 hidden sm:inline">
+                          · {conversation.status === 'ended' ? 'Ended' : !partnerCameraOn && peerStatus === 'connected' ? 'Camera off' : connectionLabel}
+                        </span>
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={handleNextConversation}
-                    className="h-10 sm:h-11 px-3 sm:px-4 rounded-xl strngr-gradient-btn text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer whitespace-nowrap"
-                    title="Next participant"
-                  >
-                    <SkipForward className="w-4 h-4" />
-                    <span>Next</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={handleQuickBlock}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#080812]/78 hover:bg-rose-600/35 backdrop-blur-md border border-white/10 text-xs text-slate-200 hover:text-rose-100 transition-colors cursor-pointer pointer-events-auto"
+                        title="Block participant"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Block</span>
+                      </button>
+                    </div>
+                  </div>
 
-                  {conversation.status === 'active' && (
+                  {/* Secondary Panel: Current User's Live Mirrored WebRTC Video */}
+                  <div className="relative rounded-2xl overflow-hidden border border-cyan-400/25 bg-[#05050d] min-h-[190px] sm:min-h-[320px] lg:min-h-0 flex items-center justify-center shadow-[0_0_30px_rgba(34,211,238,0.08)]">
+                    <video
+                      ref={localVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`w-full h-full object-cover -scale-x-100 transition-opacity duration-200 ${
+                        localStream && cameraEnabled ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+
+                    {(!localStream || !cameraEnabled) && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center bg-gradient-to-br from-[#0b0d1e] to-[#070711]">
+                        <div
+                          className={`h-14 w-14 rounded-2xl bg-gradient-to-br ${avatarGradientClass(
+                            profile.avatarColor
+                          )} flex items-center justify-center font-display text-xl font-bold text-white opacity-80`}
+                        >
+                          {profile.displayName[0]?.toUpperCase() || 'Y'}
+                        </div>
+                        <p className="text-xs text-slate-400 inline-flex items-center gap-1.5">
+                          <CameraOff className="w-3.5 h-3.5" />
+                          {localStream ? 'Your camera is off' : 'Camera unavailable'}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Top Local Label & Status */}
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#080812]/78 backdrop-blur-md border border-white/10">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${
+                            localStream && cameraEnabled ? 'bg-cyan-400' : 'bg-slate-500'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs sm:text-sm font-semibold text-white">You</span>
+                        <span className="text-[11px] text-slate-300 hidden sm:inline">
+                          · {localStream && cameraEnabled ? 'Live' : 'Camera off'}
+                        </span>
+                      </div>
+
+                      {!micEnabled && (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/25 backdrop-blur-md border border-rose-400/40 text-xs text-rose-100">
+                          <MicOff className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Muted</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Floating Control Bar anchored beneath both feeds so neither face is obscured */}
+                <div className="flex items-center justify-center">
+                  <div className="flex items-center gap-1.5 sm:gap-2 px-3 py-2 rounded-2xl bg-[#0d0e1f]/90 backdrop-blur-xl border border-violet-300/20 shadow-[0_8px_32px_rgba(0,0,0,0.45)] max-w-full overflow-x-auto">
                     <button
                       type="button"
-                      onClick={handleEndConversation}
-                      className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer"
-                      title="End conversation"
-                      aria-label="End conversation"
+                      onClick={handleToggleMic}
+                      className={`h-10 w-10 sm:h-11 sm:w-11 rounded-xl inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0 ${
+                        micEnabled
+                          ? 'bg-white/10 hover:bg-white/20 text-white'
+                          : 'bg-rose-500/30 hover:bg-rose-500/40 text-rose-100 border border-rose-400/40'
+                      }`}
+                      title={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
+                      aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
                     >
-                      <PhoneOff className="w-4 h-4 sm:w-5 sm:h-5" />
+                      {micEnabled ? <Mic className="w-4 h-4 sm:w-5 sm:h-5" /> : <MicOff className="w-4 h-4 sm:w-5 sm:h-5" />}
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setReportOpen(true)}
-                    className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-rose-500/25 text-slate-200 hover:text-rose-200 inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer"
-                    title="Report participant"
-                    aria-label="Report participant"
-                  >
-                    <Flag className="w-4 h-4" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleCamera}
+                      className={`h-10 w-10 sm:h-11 sm:w-11 rounded-xl inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0 ${
+                        cameraEnabled
+                          ? 'bg-white/10 hover:bg-white/20 text-white'
+                          : 'bg-rose-500/30 hover:bg-rose-500/40 text-rose-100 border border-rose-400/40'
+                      }`}
+                      title={cameraEnabled ? 'Turn off camera' : 'Turn on camera'}
+                      aria-label={cameraEnabled ? 'Turn off camera' : 'Turn on camera'}
+                    >
+                      {cameraEnabled ? (
+                        <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
+                      ) : (
+                        <CameraOff className="w-4 h-4 sm:w-5 sm:h-5" />
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={handleToggleFullscreen}
-                    className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer"
-                    title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
-                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
-                  >
-                    {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                  </button>
+                    <span className="h-6 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
+
+                    <button
+                      type="button"
+                      onClick={handleNextConversation}
+                      className="h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl strngr-gradient-btn text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer whitespace-nowrap shrink-0"
+                      title="Next participant"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                      <span>Next</span>
+                    </button>
+
+                    {conversation.status === 'active' && (
+                      <button
+                        type="button"
+                        onClick={handleEndConversation}
+                        className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-rose-600/85 hover:bg-rose-500 text-white inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0"
+                        title="End conversation"
+                        aria-label="End conversation"
+                      >
+                        <PhoneOff className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setReportOpen(true)}
+                      className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-rose-500/25 text-slate-200 hover:text-rose-200 inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0"
+                      title="Report participant"
+                      aria-label="Report participant"
+                    >
+                      <Flag className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleFullscreen}
+                      className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0"
+                      title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
+                      aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen video'}
+                    >
+                      {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* ===== PERSISTENT TEXT MESSAGING PANEL (~30% desktop width for video, full width for text-only) ===== */}
+            {/* ===== PERSISTENT TEXT MESSAGING PANEL (Alongside both video panels on desktop, accessible below on mobile) ===== */}
             <div
               className={
                 conversation.chatMode === 'video' && isAdult
-                  ? 'lg:col-span-3 strngr-card rounded-2xl overflow-hidden flex flex-col min-h-[340px] max-h-[460px] lg:max-h-none'
+                  ? 'w-full lg:w-[340px] xl:w-[375px] shrink-0 strngr-card rounded-2xl overflow-hidden flex flex-col min-h-[340px] max-h-[460px] lg:max-h-none'
                   : 'flex-1 flex flex-col overflow-hidden'
               }
             >

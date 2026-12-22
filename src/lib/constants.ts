@@ -1,4 +1,37 @@
-import type { AgeGroup, AgeTier, AvatarColor, ReportReason, RoomTopic } from '../types/strngr';
+import type { AgeGroup, AgeTier, AvatarColor, Gender, PreferredGender, ReportReason, RoomTopic } from '../types/strngr';
+
+export const GENDER_OPTIONS: { id: Gender; label: string }[] = [
+  { id: 'male', label: 'Male' },
+  { id: 'female', label: 'Female' },
+  { id: 'others', label: 'Others' },
+  { id: 'prefer_not_to_say', label: 'Prefer not to say' },
+];
+
+export const PREFERRED_GENDER_OPTIONS: { id: PreferredGender; label: string; desc: string }[] = [
+  { id: 'male', label: 'Male', desc: 'Match with members who selected Male' },
+  { id: 'female', label: 'Female', desc: 'Match with members who selected Female' },
+  { id: 'others', label: 'Others', desc: 'Match with members who selected Others' },
+  { id: 'all', label: 'All', desc: 'Open to matching with any eligible gender' },
+];
+
+export function isGenderMatchCompatible(
+  myGender: Gender,
+  myPreferred: PreferredGender,
+  theirGender: Gender,
+  theirPreferred: PreferredGender
+): boolean {
+  const iAcceptThem = myPreferred === 'all' || myPreferred === theirGender;
+  const theyAcceptMe = theirPreferred === 'all' || theirPreferred === myGender;
+  return iAcceptThem && theyAcceptMe;
+}
+
+export function formatGenderLabel(val: Gender | PreferredGender): string {
+  if (val === 'male') return 'Male';
+  if (val === 'female') return 'Female';
+  if (val === 'others') return 'Others';
+  if (val === 'all') return 'All';
+  return 'Prefer not to say';
+}
 
 export const STRNGR_LOGO_PATH = '/assets/aistudio/Neon_Gradient_Chat_Bubbles_09bf86a8.png';
 export const HERO_IMAGE_PATH = '/src/assets/images/strngr_hero_atmosphere_1797968005779.jpg';

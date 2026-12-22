@@ -47,6 +47,34 @@ service cloud.firestore {
       return myAgeGroup() == '13-17' ? 'teen' : 'adult';
     }
 
+    function myPrivateDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid)/private/info;
+    }
+
+    function myGender() {
+      return exists(myPrivateDocPath()) && 'gender' in get(myPrivateDocPath()).data
+        ? get(myPrivateDocPath()).data.gender
+        : 'prefer_not_to_say';
+    }
+
+    function myPreferredGender() {
+      return exists(myPrivateDocPath()) && 'preferredGender' in get(myPrivateDocPath()).data
+        ? get(myPrivateDocPath()).data.preferredGender
+        : 'all';
+    }
+
+    function isValidGender(val) {
+      return val is string && val in ['male', 'female', 'others', 'prefer_not_to_say'];
+    }
+
+    function isValidPreferredGender(val) {
+      return val is string && val in ['male', 'female', 'others', 'all'];
+    }
+
+    function isGenderMatch(gA, prefA, gB, prefB) {
+      return (prefA == 'all' || prefA == gB) && (prefB == 'all' || prefB == gA);
+    }
+
     function isValidAvatarColor(val) {
       return val is string && val in ['violet', 'cyan', 'indigo', 'fuchsia', 'sky', 'slate'];
     }
@@ -90,6 +118,8 @@ service cloud.firestore {
         data.email is string && data.email.size() <= 160 &&
         data.birthYear is int && data.birthYear >= 1900 && data.birthYear <= 2020 &&
         isValidAgeGroup(data.ageGroup) &&
+        (!('gender' in data) || isValidGender(data.gender)) &&
+        (!('preferredGender' in data) || isValidPreferredGender(data.preferredGender)) &&
         data.termsAcceptedAt is timestamp &&
         data.safetyAcceptedAt is timestamp &&
         data.createdAt is timestamp &&
@@ -114,6 +144,8 @@ service cloud.firestore {
         isValidInterestsList(data.interests) &&
         data.mode is string && data.mode in ['random', 'interests'] &&
         data.chatMode is string && data.chatMode in ['text', 'video'] &&
+        isValidGender(data.gender) &&
+        isValidPreferredGender(data.preferredGender) &&
         data.status is string && data.status in ['searching', 'matched'] &&
         data.conversationId is string && data.conversationId.size() <= 128 &&
         data.matchedWithUid is string && data.matchedWithUid.size() <= 128 &&
@@ -129,9 +161,11 @@ service cloud.firestore {
         data.p1Uid is string && data.p1Uid.size() >= 1 && data.p1Uid.size() <= 128 &&
         data.p1Name is string && data.p1Name.size() >= 2 && data.p1Name.size() <= 32 &&
         isValidAvatarColor(data.p1Color) &&
+        (!('p1CameraOn' in data) || data.p1CameraOn is bool) &&
         data.p2Uid is string && data.p2Uid.size() >= 1 && data.p2Uid.size() <= 128 &&
         data.p2Name is string && data.p2Name.size() >= 2 && data.p2Name.size() <= 32 &&
         isValidAvatarColor(data.p2Color) &&
+        (!('p2CameraOn' in data) || data.p2CameraOn is bool) &&
         isValidAgeGroup(data.ageGroup) &&
         data.matchType is string && data.matchType in ['random', 'interests'] &&
         data.chatMode is string && data.chatMode in ['text', 'video'] &&
@@ -279,7 +313,7 @@ service cloud.firestore {
           docId == 'info' && request.auth.uid == userId &&
           isValidUserPrivateInfo(incoming()) &&
           incoming().keys().hasAll(['uid', 'email', 'birthYear', 'ageGroup', 'termsAcceptedAt', 'safetyAcceptedAt', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['uid', 'email', 'birthYear', 'ageGroup', 'termsAcceptedAt', 'safetyAcceptedAt', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uid', 'email', 'birthYear', 'ageGroup', 'gender', 'preferredGender', 'termsAcceptedAt', 'safetyAcceptedAt', 'createdAt', 'updatedAt']) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           incoming().termsAcceptedAt == request.time &&
@@ -295,7 +329,7 @@ service cloud.firestore {
           incoming().safetyAcceptedAt == existing().safetyAcceptedAt &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'gender', 'preferredGender', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
       }
@@ -335,14 +369,16 @@ service cloud.firestore {
         isValidMatchQueueEntry(incoming()) &&
         incoming().keys().hasAll([
           'uid', 'displayName', 'avatarColor', 'ageGroup', 'interests',
-          'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
+          'mode', 'chatMode', 'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'uid', 'displayName', 'avatarColor', 'ageGroup', 'interests',
-          'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
+          'mode', 'chatMode', 'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'createdAt', 'updatedAt'
         ]) &&
         incoming().uid == request.auth.uid &&
         incoming().ageGroup == myAgeGroup() &&
+        incoming().gender == myGender() &&
+        incoming().preferredGender == myPreferredGender() &&
         (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
         incoming().status == 'searching' &&
         incoming().conversationId == '' &&
@@ -357,17 +393,22 @@ service cloud.firestore {
             queueUid == request.auth.uid &&
             incoming().uid == existing().uid &&
             incoming().ageGroup == existing().ageGroup &&
+            incoming().gender == myGender() &&
+            incoming().preferredGender == myPreferredGender() &&
             (incoming().chatMode == 'text' || myAgeTier() == 'adult') &&
             incoming().createdAt == existing().createdAt &&
             incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['interests', 'mode', 'chatMode', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['interests', 'mode', 'chatMode', 'gender', 'preferredGender', 'status', 'conversationId', 'matchedWithUid', 'updatedAt'])
           ) ||
-          // Action 2: Another user in the EXACT same ageGroup claims this searching user
+          // Action 2: Another user in the EXACT same ageGroup & mutually compatible gender preferences claims this user
           (
             queueUid != request.auth.uid &&
             existing().status == 'searching' &&
             existing().ageGroup == myAgeGroup() &&
             (existing().chatMode == 'text' || myAgeTier() == 'adult') &&
+            isGenderMatch(myGender(), myPreferredGender(), existing().gender, existing().preferredGender) &&
+            !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(queueUid)) &&
+            !exists(/databases/$(database)/documents/users/$(queueUid)/blocks/$(request.auth.uid)) &&
             incoming().uid == existing().uid &&
             incoming().ageGroup == existing().ageGroup &&
             incoming().displayName == existing().displayName &&
@@ -375,6 +416,8 @@ service cloud.firestore {
             incoming().interests == existing().interests &&
             incoming().mode == existing().mode &&
             incoming().chatMode == existing().chatMode &&
+            incoming().gender == existing().gender &&
+            incoming().preferredGender == existing().preferredGender &&
             incoming().createdAt == existing().createdAt &&
             incoming().status == 'matched' &&
             incoming().matchedWithUid == request.auth.uid &&
@@ -409,7 +452,8 @@ service cloud.firestore {
           'messageCount', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'id', 'participantIds', 'p1Uid', 'p1Name', 'p1Color', 'p2Uid', 'p2Name', 'p2Color',
+          'id', 'participantIds', 'p1Uid', 'p1Name', 'p1Color', 'p1CameraOn',
+          'p2Uid', 'p2Name', 'p2Color', 'p2CameraOn',
           'ageGroup', 'matchType', 'chatMode', 'sharedInterests', 'status', 'endedByUid', 'typingUid',
           'messageCount', 'createdAt', 'updatedAt'
         ]) &&
@@ -429,7 +473,15 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)) &&
         get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.ageGroup == myAgeGroup() &&
         get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.chatMode == incoming().chatMode &&
-        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.status == 'searching';
+        get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.status == 'searching' &&
+        isGenderMatch(
+          myGender(),
+          myPreferredGender(),
+          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.gender,
+          get(/databases/$(database)/documents/matchQueue/$(incoming().p2Uid)).data.preferredGender
+        ) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blocks/$(incoming().p2Uid)) &&
+        !exists(/databases/$(database)/documents/users/$(incoming().p2Uid)/blocks/$(request.auth.uid));
 
       allow update: if isSignedIn() && isValidId(conversationId) &&
         isValidConversation(incoming()) && (
@@ -451,6 +503,14 @@ service cloud.firestore {
                 incoming().status == 'active' &&
                 (incoming().typingUid == request.auth.uid || incoming().typingUid == '') &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['typingUid', 'updatedAt'])
+              ) ||
+              // Action: Live camera toggle (p1 updates p1CameraOn; p2 updates p2CameraOn)
+              (
+                incoming().status == 'active' &&
+                (
+                  (existing().p1Uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['p1CameraOn', 'updatedAt'])) ||
+                  (existing().p2Uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['p2CameraOn', 'updatedAt']))
+                )
               ) ||
               // Action: Message count increment
               (
