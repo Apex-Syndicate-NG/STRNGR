@@ -1,0 +1,6 @@
+{
+  "name": "STRNGR",
+  "description": "Stranger connections, reimagined. A modern, moderated random text chat and interest-based group room platform built with real-time Firebase messaging and age-appropriate safety controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

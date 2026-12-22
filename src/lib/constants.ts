@@ -1,0 +1,125 @@
+import type { AgeGroup, AgeTier, AvatarColor, ReportReason, RoomTopic } from '../types/strngr';
+
+export const STRNGR_LOGO_PATH = '/assets/aistudio/Neon_Gradient_Chat_Bubbles_09bf86a8.png';
+export const HERO_IMAGE_PATH = '/src/assets/images/strngr_hero_atmosphere_1797968005779.jpg';
+export const SAFETY_IMAGE_PATH = '/src/assets/images/strngr_safety_prism_1797968006164.jpg';
+
+export const CURATED_INTERESTS: string[] = [
+  'Music',
+  'Gaming',
+  'Technology',
+  'Design',
+  'Movies',
+  'Books',
+  'Travel',
+  'Photography',
+  'Startups',
+  'Fitness',
+  'Philosophy',
+  'Anime',
+  'Cooking',
+  'Science',
+  'Art',
+  'Podcasts',
+  'Languages',
+  'Coding',
+  'Sports',
+  'Mindfulness',
+];
+
+export const AVATAR_COLOR_OPTIONS: { id: AvatarColor; label: string; bg: string; ring: string }[] = [
+  { id: 'violet', label: 'Violet', bg: 'from-violet-500 to-purple-700', ring: 'ring-violet-400/50' },
+  { id: 'cyan', label: 'Cyan', bg: 'from-cyan-400 to-blue-600', ring: 'ring-cyan-400/50' },
+  { id: 'indigo', label: 'Indigo', bg: 'from-indigo-400 to-violet-700', ring: 'ring-indigo-400/50' },
+  { id: 'fuchsia', label: 'Fuchsia', bg: 'from-fuchsia-500 to-violet-700', ring: 'ring-fuchsia-400/50' },
+  { id: 'sky', label: 'Sky', bg: 'from-sky-400 to-indigo-600', ring: 'ring-sky-400/50' },
+  { id: 'slate', label: 'Obsidian', bg: 'from-slate-500 to-slate-800', ring: 'ring-slate-400/40' },
+];
+
+export const ROOM_TOPICS: { id: RoomTopic; label: string; description: string }[] = [
+  { id: 'general', label: 'General', description: 'Open everyday conversations' },
+  { id: 'gaming', label: 'Gaming', description: 'Co-op, indie games, and reviews' },
+  { id: 'music', label: 'Music', description: 'Albums, playlists, and live shows' },
+  { id: 'tech', label: 'Tech', description: 'Software, gadgets, and ideas' },
+  { id: 'creative', label: 'Creative', description: 'Art, writing, and design critique' },
+  { id: 'study', label: 'Study', description: 'Focus check-ins and learning tips' },
+  { id: 'movies', label: 'Movies', description: 'Cinema, series, and recommendations' },
+  { id: 'late-night', label: 'Late Night', description: 'Calm thoughts after dark' },
+];
+
+export const REPORT_REASONS: { id: ReportReason; label: string; desc: string }[] = [
+  { id: 'harassment', label: 'Harassment or bullying', desc: 'Insults, threats, or targeted hostility' },
+  { id: 'spam', label: 'Spam or scam', desc: 'Repeated junk messages, bots, or suspicious links' },
+  { id: 'inappropriate', label: 'Inappropriate content', desc: 'Explicit or offensive messages' },
+  { id: 'minor_safety', label: 'Age or safety concern', desc: 'Suspected misrepresentation of age group or unsafe behavior' },
+  { id: 'personal_info', label: 'Sharing personal info', desc: 'Soliciting or posting phone numbers, addresses, or handles' },
+  { id: 'impersonation', label: 'Impersonation', desc: 'Pretending to be another person or STRNGR staff' },
+  { id: 'other', label: 'Other safety issue', desc: 'Something else that violates community standards' },
+];
+
+export const STARTER_ROOMS: { name: string; description: string; topic: RoomTopic }[] = [
+  {
+    name: 'First Impressions',
+    description: 'Welcome lounge for introductions, light icebreakers, and meeting thoughtful new people.',
+    topic: 'general',
+  },
+  {
+    name: 'Soundcheck & Playlists',
+    description: 'Share the track stuck in your head today and trade underrated album recommendations.',
+    topic: 'music',
+  },
+  {
+    name: 'Builders & Tinkerers',
+    description: 'Talk side projects, creative coding, hardware curiosities, and design craft.',
+    topic: 'tech',
+  },
+  {
+    name: 'After Hours',
+    description: 'A calm, moderated late-night table for reflective stories and friendly check-ins.',
+    topic: 'late-night',
+  },
+];
+
+export function avatarGradientClass(color: AvatarColor): string {
+  const found = AVATAR_COLOR_OPTIONS.find((item) => item.id === color);
+  return found ? found.bg : 'from-violet-500 to-purple-700';
+}
+
+export function ageGroupFromBirthYear(birthYear: number): { valid: boolean; ageGroup: AgeGroup | null; age: number; message?: string } {
+  const currentYear = new Date().getFullYear();
+  if (!Number.isInteger(birthYear) || birthYear < 1900 || birthYear > currentYear) {
+    return { valid: false, ageGroup: null, age: 0, message: 'Please enter a valid 4-digit birth year.' };
+  }
+  const age = currentYear - birthYear;
+  if (age < 13) {
+    return {
+      valid: false,
+      ageGroup: null,
+      age,
+      message: 'STRNGR requires members to be at least 13 years old to participate.',
+    };
+  }
+  if (age <= 17) return { valid: true, ageGroup: '13-17', age };
+  if (age <= 24) return { valid: true, ageGroup: '18-24', age };
+  if (age <= 34) return { valid: true, ageGroup: '25-34', age };
+  return { valid: true, ageGroup: '35+', age };
+}
+
+export function ageTierFromAgeGroup(ageGroup: AgeGroup): AgeTier {
+  return ageGroup === '13-17' ? 'teen' : 'adult';
+}
+
+export function formatShortTime(ts: { toDate?: () => Date } | null | undefined): string {
+  if (!ts || typeof ts.toDate !== 'function') return 'Just now';
+  const date = ts.toDate();
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function formatShortDate(ts: { toDate?: () => Date } | null | undefined): string {
+  if (!ts || typeof ts.toDate !== 'function') return 'Recent';
+  return ts.toDate().toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function sanitizeHandle(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24);
+}

@@ -1,0 +1,632 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  ageTierFromAgeGroup,
+  sanitizeHandle,
+  STARTER_ROOMS,
+} from '../lib/constants';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type {
+  AgeGroup,
+  AvatarColor,
+  BlockedUser,
+  ChatPreference,
+  ChatRoom,
+  CommunityStats,
+  Conversation,
+  MatchQueueEntry,
+  ReportReason,
+  RoomTopic,
+  SafetyReport,
+  UserPrivateInfo,
+  UserProfile,
+} from '../types/strngr';
+
+function genId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+async function bumpCommunityStat(field: keyof Pick<CommunityStats, 'totalMembers' | 'totalConversations' | 'totalMessages' | 'totalRooms'>) {
+  const statsRef = doc(db, 'stats', 'community');
+  try {
+    const snap = await getDoc(statsRef);
+    if (!snap.exists()) {
+      await setDoc(statsRef, {
+        totalMembers: field === 'totalMembers' ? 1 : 0,
+        totalConversations: field === 'totalConversations' ? 1 : 0,
+        totalMessages: field === 'totalMessages' ? 1 : 0,
+        totalRooms: field === 'totalRooms' ? 1 : 0,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(statsRef, {
+        [field]: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    // Non-blocking stat bump so core chat never breaks if two users race creating stats
+    console.warn('Community stat update skipped:', err);
+  }
+}
+
+export async function fetchCommunityStats(): Promise<CommunityStats | null> {
+  try {
+    const snap = await getDoc(doc(db, 'stats', 'community'));
+    if (!snap.exists()) return null;
+    return snap.data() as CommunityStats;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserProfile) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchUserPrivateInfo(uid: string): Promise<UserPrivateInfo | null> {
+  const path = `users/${uid}/private/info`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'private', 'info'));
+    return snap.exists() ? (snap.data() as UserPrivateInfo) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function createUserProfileWithVerification(params: {
+  uid: string;
+  email: string;
+  displayName: string;
+  handle: string;
+  bio: string;
+  avatarColor: AvatarColor;
+  interests: string[];
+  birthYear: number;
+  ageGroup: AgeGroup;
+  chatPreference: ChatPreference;
+}): Promise<UserProfile> {
+  const cleanHandle = sanitizeHandle(params.handle) || `user_${params.uid.slice(0, 6)}`;
+  const finalHandle = cleanHandle.length >= 3 ? cleanHandle : `strngr_${params.uid.slice(0, 4)}`;
+  const cleanName = params.displayName.trim().slice(0, 32);
+  const cleanBio = params.bio.trim().slice(0, 200);
+  const cleanInterests = Array.from(new Set(params.interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))).slice(0, 10);
+
+  const profilePayload = {
+    uid: params.uid,
+    displayName: cleanName.length >= 2 ? cleanName : 'Member',
+    handle: finalHandle,
+    bio: cleanBio,
+    avatarColor: params.avatarColor,
+    interests: cleanInterests,
+    ageGroup: params.ageGroup,
+    ageVerified: true,
+    chatPreference: params.chatPreference,
+    allowTypingIndicator: true,
+    strictModeration: true,
+    allowGroupInvites: true,
+    role: 'user' as const,
+    isOnline: true,
+    lastSeenAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const privatePayload = {
+    uid: params.uid,
+    email: params.email.trim().slice(0, 160),
+    birthYear: params.birthYear,
+    ageGroup: params.ageGroup,
+    termsAcceptedAt: serverTimestamp(),
+    safetyAcceptedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', params.uid), profilePayload);
+  batch.set(doc(db, 'users', params.uid, 'private', 'info'), privatePayload);
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${params.uid}`);
+  }
+
+  await bumpCommunityStat('totalMembers');
+  const created = await fetchUserProfile(params.uid);
+  if (!created) throw new Error('Profile creation could not be verified.');
+  return created;
+}
+
+export async function updateUserProfile(
+  uid: string,
+  updates: Partial<
+    Pick<
+      UserProfile,
+      | 'displayName'
+      | 'handle'
+      | 'bio'
+      | 'avatarColor'
+      | 'interests'
+      | 'chatPreference'
+      | 'allowTypingIndicator'
+      | 'strictModeration'
+      | 'allowGroupInvites'
+      | 'isOnline'
+    >
+  >
+): Promise<void> {
+  const safeUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.displayName !== undefined) {
+    const trimmed = updates.displayName.trim().slice(0, 32);
+    if (trimmed.length >= 2) safeUpdates.displayName = trimmed;
+  }
+  if (updates.handle !== undefined) {
+    const clean = sanitizeHandle(updates.handle);
+    if (clean.length >= 3) safeUpdates.handle = clean;
+  }
+  if (updates.bio !== undefined) safeUpdates.bio = updates.bio.trim().slice(0, 200);
+  if (updates.avatarColor !== undefined) safeUpdates.avatarColor = updates.avatarColor;
+  if (updates.interests !== undefined) {
+    safeUpdates.interests = Array.from(new Set(updates.interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))).slice(0, 10);
+  }
+  if (updates.chatPreference !== undefined) safeUpdates.chatPreference = updates.chatPreference;
+  if (updates.allowTypingIndicator !== undefined) safeUpdates.allowTypingIndicator = updates.allowTypingIndicator;
+  if (updates.strictModeration !== undefined) safeUpdates.strictModeration = updates.strictModeration;
+  if (updates.allowGroupInvites !== undefined) safeUpdates.allowGroupInvites = updates.allowGroupInvites;
+  if (updates.isOnline !== undefined) {
+    safeUpdates.isOnline = updates.isOnline;
+    safeUpdates.lastSeenAt = serverTimestamp();
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), safeUpdates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function blockUserAccount(params: {
+  blockerUid: string;
+  blockedUid: string;
+  blockedDisplayName: string;
+  reason: string;
+}): Promise<void> {
+  if (params.blockerUid === params.blockedUid) return;
+  const path = `users/${params.blockerUid}/blocks/${params.blockedUid}`;
+  try {
+    await setDoc(doc(db, 'users', params.blockerUid, 'blocks', params.blockedUid), {
+      blockerUid: params.blockerUid,
+      blockedUid: params.blockedUid,
+      blockedDisplayName: params.blockedDisplayName.trim().slice(0, 40) || 'Member',
+      reason: params.reason.trim().slice(0, 200),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function unblockUserAccount(blockerUid: string, blockedUid: string): Promise<void> {
+  const path = `users/${blockerUid}/blocks/${blockedUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', blockerUid, 'blocks', blockedUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchBlockedUsers(uid: string): Promise<BlockedUser[]> {
+  const path = `users/${uid}/blocks`;
+  try {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'blocks'), limit(100)));
+    return snap.docs.map((d) => d.data() as BlockedUser);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function submitSafetyReport(params: {
+  reporterUid: string;
+  reportedUid: string;
+  reportedName: string;
+  contextType: 'conversation' | 'room';
+  contextId: string;
+  reason: ReportReason;
+  details: string;
+}): Promise<string> {
+  const reportId = genId('rep');
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), {
+      id: reportId,
+      reporterUid: params.reporterUid,
+      reportedUid: params.reportedUid,
+      reportedName: params.reportedName.trim().slice(0, 40) || 'Member',
+      contextType: params.contextType,
+      contextId: params.contextId,
+      reason: params.reason,
+      details: params.details.trim().slice(0, 500),
+      status: 'open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchUserReports(uid: string, isAdminUser: boolean): Promise<SafetyReport[]> {
+  const path = 'reports';
+  try {
+    const q = isAdminUser
+      ? query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(50))
+      : query(collection(db, 'reports'), where('reporterUid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as SafetyReport);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateReportStatus(reportId: string, status: SafetyReport['status']): Promise<void> {
+  const path = `reports/${reportId}`;
+  try {
+    await updateDoc(doc(db, 'reports', reportId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ---------- Real-Time Matchmaking (Strictly Same Age Group) ----------
+export async function joinQueueOrMatch(params: {
+  profile: UserProfile;
+  mode: 'random' | 'interests';
+  interests: string[];
+  blockedUids: Set<string>;
+  avoidUid?: string;
+}): Promise<{ status: 'matched'; conversationId: string } | { status: 'searching' }> {
+  const { profile, mode, interests, blockedUids, avoidUid } = params;
+  const cleanInterests = Array.from(new Set(interests.map((i) => i.trim().slice(0, 24)).filter(Boolean))).slice(0, 10);
+
+  // Query active searching users in the EXACT SAME ageGroup
+  let candidates: MatchQueueEntry[] = [];
+  try {
+    const q = query(
+      collection(db, 'matchQueue'),
+      where('ageGroup', '==', profile.ageGroup),
+      where('status', '==', 'searching'),
+      limit(25)
+    );
+    const snap = await getDocs(q);
+    candidates = snap.docs
+      .map((d) => d.data() as MatchQueueEntry)
+      .filter((entry) => entry.uid !== profile.uid && entry.uid !== avoidUid && !blockedUids.has(entry.uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'matchQueue');
+  }
+
+  // Score candidate match if interests mode is preferred
+  let chosen: MatchQueueEntry | null = null;
+  let shared: string[] = [];
+
+  if (candidates.length > 0) {
+    const lowerMine = new Set(cleanInterests.map((i) => i.toLowerCase()));
+    const scored = candidates.map((entry) => {
+      const overlap = entry.interests.filter((tag) => lowerMine.has(tag.toLowerCase()));
+      return { entry, overlap };
+    });
+    scored.sort((a, b) => b.overlap.length - a.overlap.length);
+
+    if (mode === 'interests' && cleanInterests.length > 0) {
+      const withOverlap = scored.find((s) => s.overlap.length > 0);
+      if (withOverlap) {
+        chosen = withOverlap.entry;
+        shared = withOverlap.overlap;
+      } else {
+        // Fallback to waiting in queue for shared interest partner?
+        // Only match same-mode interest seekers if overlap exists; otherwise wait
+        chosen = null;
+      }
+    } else {
+      chosen = scored[0].entry;
+      shared = scored[0].overlap;
+    }
+  }
+
+  if (chosen) {
+    const conversationId = genId('conv');
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'conversations', conversationId), {
+      id: conversationId,
+      participantIds: [profile.uid, chosen.uid],
+      p1Uid: profile.uid,
+      p1Name: profile.displayName.slice(0, 32),
+      p1Color: profile.avatarColor,
+      p2Uid: chosen.uid,
+      p2Name: chosen.displayName.slice(0, 32),
+      p2Color: chosen.avatarColor,
+      ageGroup: profile.ageGroup,
+      matchType: shared.length > 0 ? 'interests' : mode,
+      sharedInterests: shared.slice(0, 10),
+      status: 'active',
+      endedByUid: '',
+      typingUid: '',
+      messageCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'matchQueue', chosen.uid), {
+      status: 'matched',
+      conversationId,
+      matchedWithUid: profile.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    // Ensure our own queue entry is removed if present
+    batch.delete(doc(db, 'matchQueue', profile.uid));
+
+    try {
+      await batch.commit();
+      await bumpCommunityStat('totalConversations');
+      return { status: 'matched', conversationId };
+    } catch {
+      // If another user raced and claimed `chosen`, fall back to enqueuing ourselves
+    }
+  }
+
+  // Enqueue ourselves in the same ageGroup
+  const queueRef = doc(db, 'matchQueue', profile.uid);
+  try {
+    const existingSnap = await getDoc(queueRef);
+    if (existingSnap.exists()) {
+      await updateDoc(queueRef, {
+        interests: cleanInterests,
+        mode,
+        status: 'searching',
+        conversationId: '',
+        matchedWithUid: '',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(queueRef, {
+        uid: profile.uid,
+        displayName: profile.displayName.slice(0, 32),
+        avatarColor: profile.avatarColor,
+        ageGroup: profile.ageGroup,
+        interests: cleanInterests,
+        mode,
+        status: 'searching',
+        conversationId: '',
+        matchedWithUid: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `matchQueue/${profile.uid}`);
+  }
+
+  return { status: 'searching' };
+}
+
+export async function leaveMatchQueue(uid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'matchQueue', uid));
+  } catch {
+    // Safe no-op if already removed
+  }
+}
+
+export async function sendDirectMessage(params: {
+  conversationId: string;
+  senderUid: string;
+  senderName: string;
+  text: string;
+  moderationStatus: 'clean' | 'flagged';
+  moderationNote: string;
+}): Promise<void> {
+  const messageId = genId('msg');
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'conversations', params.conversationId, 'messages', messageId), {
+    id: messageId,
+    conversationId: params.conversationId,
+    senderUid: params.senderUid,
+    senderName: params.senderName.slice(0, 32),
+    text: params.text.slice(0, 1000),
+    moderationStatus: params.moderationStatus,
+    moderationNote: params.moderationNote.slice(0, 120),
+    createdAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'conversations', params.conversationId), {
+    messageCount: increment(1),
+    typingUid: '',
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    await bumpCommunityStat('totalMessages');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `conversations/${params.conversationId}/messages/${messageId}`);
+  }
+}
+
+export async function setConversationTyping(conversationId: string, typingUid: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      typingUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore typing errors when conversation just ended
+  }
+}
+
+export async function endConversation(conversationId: string, endedByUid: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      status: 'ended',
+      endedByUid,
+      typingUid: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `conversations/${conversationId}`);
+  }
+}
+
+// ---------- Moderated Group Rooms (Age-Tiered) ----------
+export async function fetchRoomsForUser(profile: UserProfile): Promise<ChatRoom[]> {
+  const path = 'rooms';
+  const tier = ageTierFromAgeGroup(profile.ageGroup);
+  try {
+    const q = query(
+      collection(db, 'rooms'),
+      where('ageTier', '==', tier),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as ChatRoom);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createChatRoom(params: {
+  profile: UserProfile;
+  name: string;
+  description: string;
+  topic: RoomTopic;
+}): Promise<ChatRoom> {
+  const roomId = genId('room');
+  const tier = ageTierFromAgeGroup(params.profile.ageGroup);
+  const payload = {
+    id: roomId,
+    name: params.name.trim().slice(0, 48),
+    description: params.description.trim().slice(0, 200),
+    topic: params.topic,
+    ageTier: tier,
+    createdByUid: params.profile.uid,
+    isLocked: false,
+    messageCount: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'rooms', roomId), payload);
+    await bumpCommunityStat('totalRooms');
+    const snap = await getDoc(doc(db, 'rooms', roomId));
+    return snap.data() as ChatRoom;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}`);
+  }
+}
+
+export async function initializeStarterRooms(profile: UserProfile): Promise<ChatRoom[]> {
+  const tier = ageTierFromAgeGroup(profile.ageGroup);
+  const created: ChatRoom[] = [];
+  for (const starter of STARTER_ROOMS) {
+    const roomId = `${tier}_${starter.topic}_${genId('s').slice(-6)}`;
+    try {
+      await setDoc(doc(db, 'rooms', roomId), {
+        id: roomId,
+        name: starter.name,
+        description: starter.description,
+        topic: starter.topic,
+        ageTier: tier,
+        createdByUid: profile.uid,
+        isLocked: false,
+        messageCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await bumpCommunityStat('totalRooms');
+      const snap = await getDoc(doc(db, 'rooms', roomId));
+      if (snap.exists()) created.push(snap.data() as ChatRoom);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}`);
+    }
+  }
+  return created;
+}
+
+export async function sendRoomMessage(params: {
+  roomId: string;
+  senderUid: string;
+  senderName: string;
+  senderColor: AvatarColor;
+  text: string;
+  moderationStatus: 'clean' | 'flagged';
+  moderationNote: string;
+}): Promise<void> {
+  const messageId = genId('rmsg');
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'rooms', params.roomId, 'messages', messageId), {
+    id: messageId,
+    roomId: params.roomId,
+    senderUid: params.senderUid,
+    senderName: params.senderName.slice(0, 32),
+    senderColor: params.senderColor,
+    text: params.text.slice(0, 1000),
+    moderationStatus: params.moderationStatus,
+    moderationNote: params.moderationNote.slice(0, 120),
+    createdAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'rooms', params.roomId), {
+    messageCount: increment(1),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    await bumpCommunityStat('totalMessages');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `rooms/${params.roomId}/messages/${messageId}`);
+  }
+}
+
+export async function fetchRecentUserConversations(uid: string): Promise<Conversation[]> {
+  try {
+    const q = query(
+      collection(db, 'conversations'),
+      where('participantIds', 'array-contains', uid),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as Conversation)
+      .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'conversations');
+  }
+}

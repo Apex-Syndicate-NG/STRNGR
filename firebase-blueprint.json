@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user profile without PII (no email, birthdate, or location).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "handle": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_]+$" },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "avatarColor": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "interests": { "type": "array", "description": "Up to 10 normalized interest tags." },
+        "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
+        "ageVerified": { "type": "boolean" },
+        "chatPreference": { "type": "string", "enum": ["random", "interests", "both"] },
+        "allowTypingIndicator": { "type": "boolean" },
+        "strictModeration": { "type": "boolean" },
+        "allowGroupInvites": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["user", "moderator", "admin"] },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "handle", "bio", "avatarColor", "interests",
+        "ageGroup", "ageVerified", "chatPreference", "allowTypingIndicator",
+        "strictModeration", "allowGroupInvites", "role", "isOnline",
+        "lastSeenAt", "createdAt", "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII record containing email, birth year, and acceptance timestamps.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "birthYear": { "type": "integer" },
+        "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "safetyAcceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "birthYear", "ageGroup", "termsAcceptedAt", "safetyAcceptedAt", "createdAt", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "A blocked user record owned by the blocking user.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedDisplayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "blockedDisplayName", "reason", "createdAt"]
+    },
+    "MatchQueueEntry": {
+      "title": "MatchQueueEntry",
+      "description": "Active matchmaking entry isolated strictly by ageGroup.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "avatarColor": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
+        "interests": { "type": "array" },
+        "mode": { "type": "string", "enum": ["random", "interests"] },
+        "status": { "type": "string", "enum": ["searching", "matched"] },
+        "conversationId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "matchedWithUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "avatarColor", "ageGroup", "interests",
+        "mode", "status", "conversationId", "matchedWithUid", "createdAt", "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A real-time 1-on-1 text chat session between two users in the same ageGroup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "p1Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "p1Name": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "p1Color": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "p2Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "p2Name": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "p2Color": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "ageGroup": { "type": "string", "enum": ["13-17", "18-24", "25-34", "35+"] },
+        "matchType": { "type": "string", "enum": ["random", "interests"] },
+        "sharedInterests": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "endedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "typingUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "participantIds", "p1Uid", "p1Name", "p1Color", "p2Uid", "p2Name", "p2Color",
+        "ageGroup", "matchType", "sharedInterests", "status", "endedByUid", "typingUid",
+        "messageCount", "createdAt", "updatedAt"
+      ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "A real-time message inside a 1-on-1 conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "moderationStatus": { "type": "string", "enum": ["clean", "flagged"] },
+        "moderationNote": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderUid", "senderName", "text", "moderationStatus", "moderationNote", "createdAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Moderated topic-based group chat room separated by age cohort (13-17 vs 18+).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 48 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 200 },
+        "topic": { "type": "string", "enum": ["general", "gaming", "music", "tech", "creative", "study", "movies", "late-night"] },
+        "ageTier": { "type": "string", "enum": ["teen", "adult"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isLocked": { "type": "boolean" },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "topic", "ageTier", "createdByUid", "isLocked", "messageCount", "createdAt", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "A real-time message inside a moderated group chat room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "senderColor": { "type": "string", "enum": ["violet", "cyan", "indigo", "fuchsia", "sky", "slate"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "moderationStatus": { "type": "string", "enum": ["clean", "flagged"] },
+        "moderationNote": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "senderUid", "senderName", "senderColor", "text", "moderationStatus", "moderationNote", "createdAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "User safety report queued for moderation review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "contextType": { "type": "string", "enum": ["conversation", "room"] },
+        "contextId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "enum": ["harassment", "spam", "inappropriate", "minor_safety", "personal_info", "impersonation", "other"] },
+        "details": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "reportedUid", "reportedName", "contextType", "contextId", "reason", "details", "status", "createdAt", "updatedAt"]
+    },
+    "CommunityStats": {
+      "title": "CommunityStats",
+      "description": "Real aggregated platform statistics displayed on the landing page.",
+      "type": "object",
+      "properties": {
+        "totalMembers": { "type": "integer" },
+        "totalConversations": { "type": "integer" },
+        "totalMessages": { "type": "integer" },
+        "totalRooms": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalMembers", "totalConversations", "totalMessages", "totalRooms", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "Public-safe user profile documents." },
+    "/users/{userId}/private/{docId}": { "schema": "UserPrivateInfo", "description": "Owner-only private account metadata and PII." },
+    "/users/{userId}/blocks/{blockedUid}": { "schema": "BlockedUser", "description": "Per-user blocked accounts list." },
+    "/matchQueue/{userId}": { "schema": "MatchQueueEntry", "description": "Active matchmaking queue isolated by ageGroup." },
+    "/conversations/{conversationId}": { "schema": "Conversation", "description": "1-on-1 real-time random/interest conversations." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": "DirectMessage", "description": "Messages inside a 1-on-1 conversation." },
+    "/rooms/{roomId}": { "schema": "ChatRoom", "description": "Age-tiered moderated group chat rooms." },
+    "/rooms/{roomId}/messages/{messageId}": { "schema": "RoomMessage", "description": "Messages inside a group chat room." },
+    "/reports/{reportId}": { "schema": "SafetyReport", "description": "Moderation and abuse reports." },
+    "/stats/{statId}": { "schema": "CommunityStats", "description": "Real community aggregate counters." }
+  }
+}
