@@ -2,12 +2,12 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   where,
-  limit,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import type { WebRTCSignal } from '../types/strngr';
@@ -22,7 +22,16 @@ export type PeerConnectionStatus =
 
 export function buildIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
-    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+        'stun:stun3.l.google.com:19302',
+        'stun:stun4.l.google.com:19302',
+        'stun:stun.cloudflare.com:3478',
+      ],
+    },
   ];
 
   const turnUrl = import.meta.env.VITE_TURN_URL as string | undefined;
@@ -30,14 +39,25 @@ export function buildIceServers(): RTCIceServer[] {
   const turnCredential = import.meta.env.VITE_TURN_CREDENTIAL as string | undefined;
 
   if (turnUrl && turnUrl.trim()) {
-    servers.push({
-      urls: turnUrl.trim(),
-      username: turnUsername || undefined,
-      credential: turnCredential || undefined,
-    });
+    const urls = turnUrl
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      servers.push({
+        urls,
+        username: turnUsername?.trim() || undefined,
+        credential: turnCredential?.trim() || undefined,
+      });
+    }
   }
 
   return servers;
+}
+
+export function hasConfiguredTurnServer(): boolean {
+  const turnUrl = import.meta.env.VITE_TURN_URL as string | undefined;
+  return Boolean(turnUrl && turnUrl.trim().length > 0);
 }
 
 export function stopMediaStream(stream: MediaStream | null | undefined): void {
@@ -58,6 +78,7 @@ function genSignalId(type: WebRTCSignal['type']): string {
 export interface VideoSessionHandle {
   close: () => void;
   replaceStreamTracks: (stream: MediaStream) => void;
+  restartIce: () => void;
 }
 
 /**
@@ -89,25 +110,64 @@ export function startWebRTCSession(params: {
 
   let closed = false;
   let remoteDescriptionSet = false;
-  let handledOfferIds = new Set<string>();
-  let handledAnswerIds = new Set<string>();
-  let handledIceIds = new Set<string>();
-  let pendingCandidates: RTCIceCandidateInit[] = [];
+  let restartAttempts = 0;
+  let restartTimer: number | null = null;
+  let offerPosted = false;
+  const maxAutoRestarts = 2;
+
+  const handledOfferIds = new Set<string>();
+  const handledAnswerIds = new Set<string>();
+  const handledIceIds = new Set<string>();
+  const handledRestartIds = new Set<string>();
+  const pendingCandidates: RTCIceCandidateInit[] = [];
   const createdSignalIds: string[] = [];
 
-  const pc = new RTCPeerConnection({ iceServers: buildIceServers() });
-  const remoteStream = new MediaStream();
-
-  // Attach local audio & video tracks
-  localStream.getTracks().forEach((track) => {
-    pc.addTrack(track, localStream);
+  const pc = new RTCPeerConnection({
+    iceServers: buildIceServers(),
+    iceCandidatePoolSize: 4,
   });
+
+  // Track received remote tracks and always emit a fresh MediaStream clone so React re-renders
+  const remoteTracksMap = new Map<string, MediaStreamTrack>();
+
+  const emitRemoteStreamSnapshot = () => {
+    if (closed) return;
+    const liveTracks = Array.from(remoteTracksMap.values()).filter(
+      (t) => t.readyState !== 'ended'
+    );
+    if (liveTracks.length === 0) return;
+    onRemoteStream(new MediaStream(liveTracks));
+  };
+
+  // Attach local audio & video tracks; add recvonly transceivers if either kind is absent
+  const localVideoTracks = localStream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+  const localAudioTracks = localStream.getAudioTracks().filter((t) => t.readyState !== 'ended');
+
+  if (localAudioTracks.length > 0) {
+    localAudioTracks.forEach((track) => pc.addTrack(track, localStream));
+  } else {
+    try {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    } catch {
+      // Ignore if unsupported
+    }
+  }
+
+  if (localVideoTracks.length > 0) {
+    localVideoTracks.forEach((track) => pc.addTrack(track, localStream));
+  } else {
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+    } catch {
+      // Ignore if unsupported
+    }
+  }
 
   const emitSignal = async (type: WebRTCSignal['type'], payloadObj: unknown) => {
     if (closed) return;
     const id = genSignalId(type);
     const payload = JSON.stringify(payloadObj);
-    if (payload.length > 11900) {
+    if (payload.length > 23900) {
       onError('WebRTC session description exceeded signaling payload limit.');
       return;
     }
@@ -124,6 +184,7 @@ export function startWebRTCSession(params: {
       });
     } catch (err) {
       if (!closed) {
+        console.error('WebRTC signaling write failed:', { type, err });
         onError(
           err instanceof Error
             ? `Signaling error: ${err.message}`
@@ -133,19 +194,76 @@ export function startWebRTCSession(params: {
     }
   };
 
-  pc.ontrack = (event) => {
+  const sendOffer = async (iceRestart = false) => {
     if (closed) return;
-    event.streams[0]?.getTracks().forEach((track) => {
-      if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
-        remoteStream.addTrack(track);
-      }
-    });
-    if (event.streams.length === 0 && event.track) {
-      if (!remoteStream.getTracks().some((t) => t.id === event.track.id)) {
-        remoteStream.addTrack(event.track);
+    if (pc.signalingState !== 'stable' && !iceRestart) return;
+    try {
+      const offer = await pc.createOffer({
+        iceRestart,
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      if (closed) return;
+      await pc.setLocalDescription(offer);
+      offerPosted = true;
+      await emitSignal('offer', { type: offer.type, sdp: offer.sdp });
+      onStatusChange('connecting');
+    } catch (err) {
+      if (!closed) {
+        console.error('WebRTC createOffer failed:', err);
+        onError(
+          err instanceof Error ? err.message : 'Unable to start WebRTC video negotiation.'
+        );
+        onStatusChange('failed');
       }
     }
-    onRemoteStream(remoteStream);
+  };
+
+  const triggerRestart = (isManual = false) => {
+    if (closed) return;
+    if (!isManual && restartAttempts >= maxAutoRestarts) {
+      onStatusChange('failed');
+      return;
+    }
+    if (!isManual) {
+      restartAttempts += 1;
+    } else {
+      restartAttempts = 0;
+    }
+
+    onStatusChange('connecting');
+    if (isOfferer) {
+      sendOffer(true);
+    } else {
+      emitSignal('restart', { reason: isManual ? 'manual' : 'ice_failed', at: Date.now() });
+    }
+  };
+
+  pc.ontrack = (event) => {
+    if (closed) return;
+    const incomingTracks: MediaStreamTrack[] = [];
+    if (event.streams && event.streams.length > 0) {
+      event.streams.forEach((stream) => {
+        stream.getTracks().forEach((t) => incomingTracks.push(t));
+      });
+    }
+    if (event.track) {
+      incomingTracks.push(event.track);
+    }
+
+    let addedOrChanged = false;
+    for (const track of incomingTracks) {
+      if (!remoteTracksMap.has(track.id)) {
+        remoteTracksMap.set(track.id, track);
+        addedOrChanged = true;
+        track.onunmute = () => emitRemoteStreamSnapshot();
+        track.onended = () => emitRemoteStreamSnapshot();
+      }
+    }
+
+    if (addedOrChanged || remoteTracksMap.size > 0) {
+      emitRemoteStreamSnapshot();
+    }
   };
 
   pc.onicecandidate = (event) => {
@@ -160,16 +278,55 @@ export function startWebRTCSession(params: {
     const ice = pc.iceConnectionState;
 
     if (cs === 'connected' || ice === 'connected' || ice === 'completed') {
+      restartAttempts = 0;
+      if (restartTimer) {
+        window.clearTimeout(restartTimer);
+        restartTimer = null;
+      }
       onStatusChange('connected');
-    } else if (cs === 'failed' || ice === 'failed') {
-      onStatusChange('failed');
-    } else if (cs === 'disconnected' || ice === 'disconnected') {
-      onStatusChange('disconnected');
-    } else if (cs === 'connecting' || ice === 'checking') {
-      onStatusChange('connecting');
-    } else {
-      onStatusChange('negotiating');
+      emitRemoteStreamSnapshot();
+      return;
     }
+
+    if (cs === 'failed' || ice === 'failed') {
+      if (restartAttempts < maxAutoRestarts && !restartTimer) {
+        onStatusChange('connecting');
+        restartTimer = window.setTimeout(() => {
+          restartTimer = null;
+          if (!closed && (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed')) {
+            triggerRestart(false);
+          }
+        }, 1200);
+      } else if (restartAttempts >= maxAutoRestarts) {
+        onStatusChange('failed');
+      }
+      return;
+    }
+
+    if (cs === 'disconnected' || ice === 'disconnected') {
+      onStatusChange('disconnected');
+      if (restartAttempts < maxAutoRestarts && !restartTimer) {
+        restartTimer = window.setTimeout(() => {
+          restartTimer = null;
+          if (
+            !closed &&
+            (pc.connectionState === 'disconnected' ||
+              pc.iceConnectionState === 'disconnected' ||
+              pc.iceConnectionState === 'failed')
+          ) {
+            triggerRestart(false);
+          }
+        }, 3500);
+      }
+      return;
+    }
+
+    if (cs === 'connecting' || ice === 'checking') {
+      onStatusChange('connecting');
+      return;
+    }
+
+    onStatusChange('negotiating');
   };
 
   pc.onconnectionstatechange = syncStatus;
@@ -194,7 +351,7 @@ export function startWebRTCSession(params: {
   const signalsQuery = query(
     collection(db, 'conversations', conversationId, 'signals'),
     where('recipientUid', '==', myUid),
-    limit(150)
+    limit(200)
   );
 
   const unsubscribeSignals = onSnapshot(
@@ -209,6 +366,13 @@ export function startWebRTCSession(params: {
           if (signal.type === 'offer' && !isOfferer && !handledOfferIds.has(signal.id)) {
             handledOfferIds.add(signal.id);
             const desc = JSON.parse(signal.payload) as RTCSessionDescriptionInit;
+            if (pc.signalingState !== 'stable') {
+              try {
+                await pc.setLocalDescription({ type: 'rollback' });
+              } catch {
+                // Proceed if rollback not required
+              }
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(desc));
             remoteDescriptionSet = true;
             await flushPendingCandidates();
@@ -233,41 +397,28 @@ export function startWebRTCSession(params: {
             } else {
               pendingCandidates.push(cand);
             }
+          } else if (signal.type === 'restart' && isOfferer && !handledRestartIds.has(signal.id)) {
+            handledRestartIds.add(signal.id);
+            await sendOffer(true);
           }
         } catch (err) {
           if (!closed) {
-            console.warn('WebRTC signal handling notice:', err);
+            console.warn('WebRTC signal handling notice:', { type: signal.type, err });
           }
         }
       }
     },
     (error) => {
       if (!closed) {
+        console.error('WebRTC signaling listener error:', error);
         onError(error.message || 'Signaling subscription interrupted.');
       }
     }
   );
 
-  // Offerer immediately creates and posts the SDP offer
-  if (isOfferer) {
-    (async () => {
-      try {
-        const offer = await pc.createOffer({
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: true,
-        });
-        if (closed) return;
-        await pc.setLocalDescription(offer);
-        await emitSignal('offer', { type: offer.type, sdp: offer.sdp });
-      } catch (err) {
-        if (!closed) {
-          onError(
-            err instanceof Error ? err.message : 'Unable to start WebRTC video negotiation.'
-          );
-          onStatusChange('failed');
-        }
-      }
-    })();
+  // Offerer immediately creates and posts the initial SDP offer
+  if (isOfferer && !offerPosted) {
+    sendOffer(false);
   }
 
   return {
@@ -278,18 +429,36 @@ export function startWebRTCSession(params: {
         const existingSender = senders.find((s) => s.track && s.track.kind === track.kind);
         if (existingSender) {
           existingSender.replaceTrack(track).catch(() => {});
+        } else {
+          try {
+            pc.addTrack(track, stream);
+          } catch {
+            // Ignore duplicate track
+          }
         }
       });
+    },
+    restartIce() {
+      triggerRestart(true);
     },
     close() {
       if (closed) return;
       closed = true;
+      if (restartTimer) {
+        window.clearTimeout(restartTimer);
+        restartTimer = null;
+      }
       unsubscribeSignals();
       try {
         pc.ontrack = null;
         pc.onicecandidate = null;
         pc.onconnectionstatechange = null;
         pc.oniceconnectionstatechange = null;
+        remoteTracksMap.forEach((t) => {
+          t.onunmute = null;
+          t.onended = null;
+        });
+        remoteTracksMap.clear();
         pc.close();
       } catch {
         // Ignore close errors

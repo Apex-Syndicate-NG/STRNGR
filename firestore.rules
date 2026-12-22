@@ -314,8 +314,8 @@ service cloud.firestore {
         data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
         data.senderUid is string && data.senderUid == request.auth.uid &&
         data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
-        data.type is string && data.type in ['offer', 'answer', 'ice'] &&
-        data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 12000 &&
+        data.type is string && data.type in ['offer', 'answer', 'ice', 'restart'] &&
+        data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 24000 &&
         data.createdAt is timestamp;
     }
 
@@ -653,19 +653,26 @@ service cloud.firestore {
 
       // Ephemeral WebRTC signaling subcollection (strictly 18+ adult video participants)
       match /signals/{signalId} {
+        function isConvParticipant(conv) {
+          return conv.p1Uid == request.auth.uid || conv.p2Uid == request.auth.uid;
+        }
+
+        function canPostSignal(data, conv) {
+          return conv.status == 'active' &&
+            conv.chatMode == 'video' &&
+            (
+              (conv.p1Uid == request.auth.uid && conv.p2Uid == data.recipientUid) ||
+              (conv.p2Uid == request.auth.uid && conv.p1Uid == data.recipientUid)
+            );
+        }
+
         allow get: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && hasProfile() &&
           myAgeTier() == 'adult' &&
-          (
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid
-          );
+          isConvParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
 
         allow list: if isSignedIn() && isValidId(conversationId) && hasProfile() &&
           myAgeTier() == 'adult' &&
-          (
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid
-          );
+          isConvParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
 
         allow create: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && hasProfile() &&
           myAgeTier() == 'adult' &&
@@ -677,19 +684,11 @@ service cloud.firestore {
           incoming().keys().hasOnly(['id', 'conversationId', 'senderUid', 'recipientUid', 'type', 'payload', 'createdAt']) &&
           incoming().createdAt == request.time &&
           exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'active' &&
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.chatMode == 'video' &&
-          (
-            (get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid &&
-              get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == incoming().recipientUid) ||
-            (get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid &&
-              get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == incoming().recipientUid)
-          );
+          canPostSignal(incoming(), get(/databases/$(database)/documents/conversations/$(conversationId)).data);
 
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(signalId) && (
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.p1Uid == request.auth.uid ||
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.p2Uid == request.auth.uid ||
+          isConvParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data) ||
           isAdmin()
         );
       }

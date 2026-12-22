@@ -45,16 +45,35 @@ export function MediaPermissionGate({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
 
+  const attachPreviewRef = (el: HTMLVideoElement | null) => {
+    previewRef.current = el;
+    if (!el) return;
+    el.muted = true;
+    el.playsInline = true;
+    if (localStream) {
+      if (el.srcObject !== localStream) {
+        el.srcObject = localStream;
+      }
+      el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  };
+
   useEffect(() => {
     setPermState(localStream ? 'granted' : (prev) => (prev === 'granted' ? 'idle' : prev));
   }, [localStream]);
 
-  // Attach live stream to mirrored preview video
+  // Keep live stream attached whenever localStream changes
   useEffect(() => {
     const el = previewRef.current;
     if (!el) return;
+    el.muted = true;
+    el.playsInline = true;
     if (localStream) {
-      el.srcObject = localStream;
+      if (el.srcObject !== localStream) {
+        el.srcObject = localStream;
+      }
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
@@ -78,6 +97,9 @@ export function MediaPermissionGate({
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       audioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const source = ctx.createMediaStreamSource(localStream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -165,7 +187,7 @@ export function MediaPermissionGate({
           {localStream && permState === 'granted' ? (
             <>
               <video
-                ref={previewRef}
+                ref={attachPreviewRef}
                 autoPlay
                 playsInline
                 muted

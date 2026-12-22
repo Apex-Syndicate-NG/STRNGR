@@ -110,7 +110,7 @@ export interface WebRTCSignal {
   conversationId: string;
   senderUid: string;
   recipientUid: string;
-  type: 'offer' | 'answer' | 'ice';
+  type: 'offer' | 'answer' | 'ice' | 'restart';
   payload: string;
   createdAt: Timestamp | null;
 }

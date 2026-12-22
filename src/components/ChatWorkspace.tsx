@@ -17,12 +17,15 @@ import {
   MicOff,
   Minimize2,
   PhoneOff,
+  RefreshCw,
   Send,
   ShieldCheck,
   SkipForward,
   Square,
   Users,
   Video,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
@@ -106,13 +109,18 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [micEnabled, setMicEnabled] = useState(true);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [inCallMicActive, setInCallMicActive] = useState(false);
   const [peerStatus, setPeerStatus] = useState<PeerConnectionStatus>('idle');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const rtcHandleRef = useRef<VideoSessionHandle | null>(null);
   const videoStageRef = useRef<HTMLDivElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastMsgMetaRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -165,28 +173,146 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     };
   }, [profile?.uid, profile?.ageGroup]);
 
-  // Attach streams to video elements whenever updated
-  useEffect(() => {
-    const el = remoteVideoRef.current;
+  // Synchronously attach streams whenever video/audio DOM nodes mount (immune to AnimatePresence timing)
+  const syncLocalVideoElement = useCallback((el: HTMLVideoElement | null, stream: MediaStream | null) => {
     if (!el) return;
-    if (remoteStream) {
-      el.srcObject = remoteStream;
+    el.muted = true;
+    el.playsInline = true;
+    if (stream) {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
     }
-  }, [remoteStream, phase, conversation?.id]);
+  }, []);
+
+  const syncRemoteMediaElements = useCallback(
+    (stream: MediaStream | null, muted: boolean) => {
+      const videoEl = remoteVideoRef.current;
+      if (videoEl) {
+        videoEl.muted = true; // Audio plays via dedicated <audio> element so video never gets autoplay-blocked
+        videoEl.playsInline = true;
+        if (stream) {
+          if (videoEl.srcObject !== stream) {
+            videoEl.srcObject = stream;
+          }
+          videoEl.play().catch(() => {});
+        } else {
+          videoEl.srcObject = null;
+        }
+      }
+
+      const audioEl = remoteAudioRef.current;
+      if (audioEl) {
+        audioEl.muted = muted;
+        if (stream && stream.getAudioTracks().length > 0) {
+          if (audioEl.srcObject !== stream) {
+            audioEl.srcObject = stream;
+          }
+          if (!muted) {
+            audioEl
+              .play()
+              .then(() => setAudioBlocked(false))
+              .catch(() => setAudioBlocked(true));
+          }
+        } else {
+          audioEl.srcObject = null;
+        }
+      }
+    },
+    []
+  );
+
+  const attachLocalVideo = useCallback(
+    (el: HTMLVideoElement | null) => {
+      localVideoRef.current = el;
+      syncLocalVideoElement(el, localStreamRef.current);
+    },
+    [syncLocalVideoElement]
+  );
+
+  const attachRemoteVideo = useCallback(
+    (el: HTMLVideoElement | null) => {
+      remoteVideoRef.current = el;
+      syncRemoteMediaElements(remoteStreamRef.current, speakerMuted);
+    },
+    [syncRemoteMediaElements, speakerMuted]
+  );
+
+  const attachRemoteAudio = useCallback(
+    (el: HTMLAudioElement | null) => {
+      remoteAudioRef.current = el;
+      syncRemoteMediaElements(remoteStreamRef.current, speakerMuted);
+    },
+    [syncRemoteMediaElements, speakerMuted]
+  );
 
   useEffect(() => {
-    const el = localVideoRef.current;
-    if (!el) return;
-    if (localStream) {
-      el.srcObject = localStream;
-      el.play().catch(() => {});
-    } else {
-      el.srcObject = null;
+    remoteStreamRef.current = remoteStream;
+    syncRemoteMediaElements(remoteStream, speakerMuted);
+  }, [remoteStream, speakerMuted, phase, conversation?.id, syncRemoteMediaElements]);
+
+  useEffect(() => {
+    syncLocalVideoElement(localVideoRef.current, localStream);
+  }, [localStream, phase, conversation?.id, syncLocalVideoElement]);
+
+  // Live microphone activity indicator during active video calls so users know their mic is live
+  useEffect(() => {
+    if (phase !== 'connected' || !localStream || !micEnabled || conversation?.chatMode !== 'video') {
+      setInCallMicActive(false);
+      return;
     }
-  }, [localStream, phase, conversation?.id]);
+    const audioTracks = localStream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      setInCallMicActive(false);
+      return;
+    }
+
+    let cancelled = false;
+    let rafId: number | null = null;
+    let ctx: AudioContext | null = null;
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(localStream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      let lastCheck = 0;
+
+      const tick = (ts: number) => {
+        if (cancelled) return;
+        if (ts - lastCheck > 120) {
+          lastCheck = ts;
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          const avg = sum / data.length;
+          setInCallMicActive(avg > 6);
+        }
+        rafId = window.requestAnimationFrame(tick);
+      };
+      rafId = window.requestAnimationFrame(tick);
+    } catch {
+      // Ignore if AudioContext is unavailable
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (ctx) ctx.close().catch(() => {});
+      setInCallMicActive(false);
+    };
+  }, [phase, localStream, micEnabled, conversation?.chatMode]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -508,6 +634,39 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
     localStreamRef.current?.getAudioTracks().forEach((track) => {
       track.enabled = next;
     });
+  };
+
+  const handleToggleSpeaker = () => {
+    const next = !speakerMuted;
+    setSpeakerMuted(next);
+    const audioEl = remoteAudioRef.current;
+    if (audioEl) {
+      audioEl.muted = next;
+      if (!next && remoteStreamRef.current) {
+        audioEl
+          .play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
+      }
+    }
+  };
+
+  const handleEnableSound = () => {
+    setSpeakerMuted(false);
+    setAudioBlocked(false);
+    const audioEl = remoteAudioRef.current;
+    if (audioEl && remoteStreamRef.current) {
+      audioEl.muted = false;
+      if (audioEl.srcObject !== remoteStreamRef.current) {
+        audioEl.srcObject = remoteStreamRef.current;
+      }
+      audioEl.play().catch(() => setAudioBlocked(true));
+    }
+  };
+
+  const handleRetryVideo = () => {
+    setNotice(null);
+    rtcHandleRef.current?.restartIce();
   };
 
   const handleToggleFullscreen = async () => {
@@ -1069,7 +1228,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
             {chatMode === 'video' && localStream && (
               <div className="hidden sm:block absolute bottom-5 right-5 w-44 aspect-video rounded-xl overflow-hidden border border-violet-300/30 bg-[#06060e] shadow-xl">
                 <video
-                  ref={localVideoRef}
+                  ref={attachLocalVideo}
                   autoPlay
                   playsInline
                   muted
@@ -1271,15 +1430,20 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                   isFullscreen ? 'bg-[#080812] p-4 h-screen w-screen' : ''
                 }`}
               >
+                {/* Dedicated remote audio element so video never gets blocked by browser audio autoplay */}
+                <audio ref={attachRemoteAudio} autoPlay playsInline className="hidden" />
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.28fr_1fr] gap-3 flex-1 min-h-0">
                   {/* Primary Panel: Stranger's Live WebRTC Video */}
                   <div className="relative rounded-2xl overflow-hidden border border-violet-300/20 bg-[#05050d] min-h-[250px] sm:min-h-[320px] lg:min-h-0 flex items-center justify-center shadow-[0_0_40px_rgba(124,58,237,0.14)]">
                     <video
-                      ref={remoteVideoRef}
+                      ref={attachRemoteVideo}
                       autoPlay
                       playsInline
+                      muted
                       className={`w-full h-full object-cover transition-opacity duration-300 ${
                         remoteStream &&
+                        remoteStream.getVideoTracks().length > 0 &&
                         peerStatus === 'connected' &&
                         partnerCameraOn &&
                         conversation.status === 'active'
@@ -1290,6 +1454,7 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
 
                     {/* Real connection, camera-off, or ended overlay */}
                     {(!remoteStream ||
+                      remoteStream.getVideoTracks().length === 0 ||
                       peerStatus !== 'connected' ||
                       !partnerCameraOn ||
                       conversation.status === 'ended') && (
@@ -1340,11 +1505,13 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                         ) : (
                           <div className="space-y-4 max-w-sm">
                             <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
-                              <motion.div
-                                animate={{ scale: [1, 1.35, 1], opacity: [0.4, 0.08, 0.4] }}
-                                transition={{ duration: 1.8, repeat: Infinity }}
-                                className="absolute inset-0 rounded-full border border-cyan-400/50"
-                              />
+                              {peerStatus !== 'failed' && (
+                                <motion.div
+                                  animate={{ scale: [1, 1.35, 1], opacity: [0.4, 0.08, 0.4] }}
+                                  transition={{ duration: 1.8, repeat: Infinity }}
+                                  className="absolute inset-0 rounded-full border border-cyan-400/50"
+                                />
+                              )}
                               <div
                                 className={`h-14 w-14 rounded-2xl bg-gradient-to-br ${avatarGradientClass(
                                   partner.color
@@ -1353,16 +1520,30 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                                 {partner.name[0]?.toUpperCase() || 'S'}
                               </div>
                             </div>
-                            <div>
+                            <div className="space-y-2.5">
                               <p className="font-display text-lg font-bold text-white">{partner.name}</p>
-                              <p className="text-xs text-cyan-300 mt-1 flex items-center justify-center gap-2">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <p className={`text-xs flex items-center justify-center gap-2 ${peerStatus === 'failed' ? 'text-rose-300' : 'text-cyan-300'}`}>
+                                {peerStatus === 'failed' ? (
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                )}
                                 {peerStatus === 'failed'
-                                  ? 'Unable to reach peer video — try Next or keep texting'
+                                  ? 'Direct video link failed — networks may be blocking P2P'
                                   : peerStatus === 'disconnected'
                                   ? 'Connection interrupted — trying to reconnect'
                                   : 'Connecting participant camera...'}
                               </p>
+                              {(peerStatus === 'failed' || peerStatus === 'disconnected') && (
+                                <button
+                                  type="button"
+                                  onClick={handleRetryVideo}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-xs font-semibold text-white transition-colors cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  Retry Video Connection
+                                </button>
+                              )}
                             </div>
                           </div>
                         )}
@@ -1392,22 +1573,34 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                         </span>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={handleQuickBlock}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#080812]/78 hover:bg-rose-600/35 backdrop-blur-md border border-white/10 text-xs text-slate-200 hover:text-rose-100 transition-colors cursor-pointer pointer-events-auto"
-                        title="Block participant"
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Block</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 pointer-events-auto">
+                        {audioBlocked && conversation.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={handleEnableSound}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/30 hover:bg-cyan-500/45 backdrop-blur-md border border-cyan-400/45 text-xs font-semibold text-white transition-colors cursor-pointer"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Enable Sound</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleQuickBlock}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#080812]/78 hover:bg-rose-600/35 backdrop-blur-md border border-white/10 text-xs text-slate-200 hover:text-rose-100 transition-colors cursor-pointer"
+                          title="Block participant"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Block</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
 
                   {/* Secondary Panel: Current User's Live Mirrored WebRTC Video */}
                   <div className="relative rounded-2xl overflow-hidden border border-cyan-400/25 bg-[#05050d] min-h-[190px] sm:min-h-[320px] lg:min-h-0 flex items-center justify-center shadow-[0_0_30px_rgba(34,211,238,0.08)]">
                     <video
-                      ref={localVideoRef}
+                      ref={attachLocalVideo}
                       autoPlay
                       playsInline
                       muted
@@ -1447,10 +1640,21 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                         </span>
                       </div>
 
-                      {!micEnabled && (
+                      {!micEnabled ? (
                         <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/25 backdrop-blur-md border border-rose-400/40 text-xs text-rose-100">
                           <MicOff className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Muted</span>
+                        </div>
+                      ) : (
+                        <div
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl backdrop-blur-md border text-xs transition-colors ${
+                            inCallMicActive
+                              ? 'bg-emerald-500/25 border-emerald-400/45 text-emerald-100'
+                              : 'bg-[#080812]/70 border-white/10 text-slate-300'
+                          }`}
+                        >
+                          <Mic className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">{inCallMicActive ? 'Speaking' : 'Mic live'}</span>
                         </div>
                       )}
                     </div>
@@ -1472,6 +1676,24 @@ export function ChatWorkspace({ onOpenRooms }: ChatWorkspaceProps) {
                       aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
                     >
                       {micEnabled ? <Mic className="w-4 h-4 sm:w-5 sm:h-5" /> : <MicOff className="w-4 h-4 sm:w-5 sm:h-5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleSpeaker}
+                      className={`h-10 w-10 sm:h-11 sm:w-11 rounded-xl inline-flex items-center justify-center transition-all hover:scale-105 cursor-pointer shrink-0 ${
+                        !speakerMuted
+                          ? 'bg-white/10 hover:bg-white/20 text-white'
+                          : 'bg-amber-500/30 hover:bg-amber-500/40 text-amber-100 border border-amber-400/40'
+                      }`}
+                      title={speakerMuted ? 'Unmute partner audio' : 'Mute partner audio'}
+                      aria-label={speakerMuted ? 'Unmute partner audio' : 'Mute partner audio'}
+                    >
+                      {speakerMuted ? (
+                        <VolumeX className="w-4 h-4 sm:w-5 sm:h-5" />
+                      ) : (
+                        <Volume2 className="w-4 h-4 sm:w-5 sm:h-5" />
+                      )}
                     </button>
 
                     <button
