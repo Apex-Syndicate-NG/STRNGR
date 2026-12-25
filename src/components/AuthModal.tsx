@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, Loader2, Lock, Mail, User, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { APEX_HELPER_LOGO_PATH } from '../lib/constants';
 import { BrandLogo } from './BrandLogo';
 
 interface AuthModalProps {
@@ -92,7 +93,7 @@ export function AuthModal({ open, initialMode, onClose, onSuccess }: AuthModalPr
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md strngr-card rounded-2xl p-6 sm:p-8 shadow-2xl relative"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto strngr-card rounded-2xl p-6 sm:p-8 shadow-2xl relative"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -103,7 +104,7 @@ export function AuthModal({ open, initialMode, onClose, onSuccess }: AuthModalPr
           <X className="w-5 h-5" />
         </button>
 
-        <div className="flex flex-col items-center text-center mb-6">
+        <div className="flex flex-col items-center text-center mb-5">
           <BrandLogo size="lg" />
           <h2 id="auth-modal-title" className="font-display text-2xl font-bold text-white mt-4">
             {mode === 'signup' ? 'Join STRNGR' : 'Welcome back'}
@@ -113,6 +114,26 @@ export function AuthModal({ open, initialMode, onClose, onSuccess }: AuthModalPr
               ? 'Create your account to start moderated real-time chats.'
               : 'Sign in to continue your conversations and rooms.'}
           </p>
+        </div>
+
+        {/* Linked Apex AI Helper / Apex Syndicate account notice */}
+        <div className="mb-5 p-3.5 rounded-xl bg-gradient-to-r from-violet-600/12 via-indigo-500/10 to-cyan-500/12 border border-violet-300/20 flex items-center gap-3.5">
+          <div className="h-14 w-14 rounded-xl overflow-hidden bg-[#06060f] border border-cyan-400/25 shrink-0 flex items-center justify-center shadow-[0_0_18px_rgba(34,211,238,0.16)]">
+            <img
+              src={APEX_HELPER_LOGO_PATH}
+              alt="Apex AI Helper logo"
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-contain p-0.5 select-none"
+            />
+          </div>
+          <div className="text-left min-w-0">
+            <p className="text-xs font-display font-semibold text-white">
+              Shared with <span className="strngr-gradient-text">Apex AI Helper</span>
+            </p>
+            <p className="text-[11px] text-slate-300 leading-relaxed mt-0.5">
+              Both products are from <strong className="text-slate-100 font-semibold">Apex Syndicate</strong> and share a linked account database. If you have an account here, it works on Apex AI Helper — and vice versa.
+            </p>
+          </div>
         </div>
 
         {error && (

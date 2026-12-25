@@ -78,6 +78,7 @@ export function formatAgeGroupPreferenceLabel(val: PreferredAgeGroup): string {
 }
 
 export const STRNGR_LOGO_PATH = '/assets/aistudio/Neon_Gradient_Chat_Bubbles_09bf86a8.png';
+export const APEX_HELPER_LOGO_PATH = '/assets/aistudio/Futuristic_APEX_AI_Assistant_Logo_54962e2d.png';
 export const HERO_IMAGE_PATH = '/src/assets/images/strngr_hero_atmosphere_1797968005779.jpg';
 export const SAFETY_IMAGE_PATH = '/src/assets/images/strngr_safety_prism_1797968006164.jpg';
 

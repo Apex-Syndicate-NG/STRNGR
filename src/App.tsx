@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { AuthModal } from './components/AuthModal';
 import { ChatWorkspace } from './components/ChatWorkspace';
-import { DashboardView } from './components/DashboardView';
+import { DashboardView, type DashboardTab } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer, type LegalTopic } from './components/Footer';
 import { IntroSplash } from './components/IntroSplash';
@@ -22,6 +22,8 @@ function StrngrAppShell() {
   const [pendingView, setPendingView] = useState<AppView | null>(null);
   const [legalTopic, setLegalTopic] = useState<LegalTopic | null>(null);
   const [showSplash, setShowSplash] = useState(true);
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>('profile');
+  const [dashboardTabTick, setDashboardTabTick] = useState(0);
 
   const appReady = authReady && (!user || profileLoaded);
   const needsOnboarding = Boolean(user && profileLoaded && !profile);
@@ -60,7 +62,22 @@ function StrngrAppShell() {
       openAuth('signup', target);
       return;
     }
+    if (target === 'dashboard') {
+      setDashboardTab('profile');
+      setDashboardTabTick((t) => t + 1);
+    }
     setView(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAccountSettings = () => {
+    if (!user) {
+      openAuth('login', 'dashboard');
+      return;
+    }
+    setDashboardTab('account');
+    setDashboardTabTick((t) => t + 1);
+    setView('dashboard');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -86,8 +103,10 @@ function StrngrAppShell() {
             currentView={view}
             isAuthenticated={Boolean(user)}
             profile={profile}
+            fallbackName={user?.displayName || user?.email?.split('@')[0] || null}
             onNavigate={handleNavigate}
             onOpenAuth={(mode) => openAuth(mode)}
+            onOpenAccountSettings={handleOpenAccountSettings}
             onStartChatting={handleStartChatting}
           />
 
@@ -110,7 +129,7 @@ function StrngrAppShell() {
             ) : view === 'rooms' ? (
               <RoomChatView />
             ) : (
-              <DashboardView />
+              <DashboardView initialTab={dashboardTab} tabRequestTick={dashboardTabTick} />
             )}
           </main>
 

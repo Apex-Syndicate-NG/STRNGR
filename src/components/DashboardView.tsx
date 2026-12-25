@@ -42,11 +42,20 @@ import type {
 } from '../types/strngr';
 import { GenderPreferenceSelector } from './GenderPreferenceSelector';
 
-type DashboardTab = 'profile' | 'preferences' | 'safety' | 'account';
+export type DashboardTab = 'profile' | 'preferences' | 'safety' | 'account';
 
-export function DashboardView() {
+interface DashboardViewProps {
+  initialTab?: DashboardTab;
+  tabRequestTick?: number;
+}
+
+export function DashboardView({ initialTab = 'profile', tabRequestTick = 0 }: DashboardViewProps) {
   const { user, profile, blockedUsers, isAdmin, logout, refreshProfile } = useAuth();
-  const [tab, setTab] = useState<DashboardTab>('profile');
+  const [tab, setTab] = useState<DashboardTab>(initialTab);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, tabRequestTick]);
 
   // Editable profile state
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
