@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { STRNGR_LOGO_PATH } from '../lib/constants';
 
@@ -35,6 +35,13 @@ export function IntroSplash({ readyToExit, onComplete }: IntroSplashProps) {
   const [minSequenceDone, setMinSequenceDone] = useState(false);
   const [isFadingOut, setIsFadingOut] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const fadeStartedRef = useRef(false);
+  const doneTimerRef = useRef<number | null>(null);
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   // Prevent scrolling while unskippable intro is active
   useEffect(() => {
@@ -55,13 +62,22 @@ export function IntroSplash({ readyToExit, onComplete }: IntroSplashProps) {
 
   // Trigger smooth fade into the home screen once both sequence and app auth are ready
   useEffect(() => {
-    if (!minSequenceDone || !readyToExit || isFadingOut) return;
+    if (!minSequenceDone || !readyToExit || fadeStartedRef.current) return;
+    fadeStartedRef.current = true;
     setIsFadingOut(true);
-    const doneTimer = window.setTimeout(() => {
-      onComplete();
+    doneTimerRef.current = window.setTimeout(() => {
+      onCompleteRef.current();
     }, 580);
-    return () => window.clearTimeout(doneTimer);
-  }, [minSequenceDone, readyToExit, isFadingOut, onComplete]);
+  }, [minSequenceDone, readyToExit]);
+
+  // Only cancel the unmount timer if the splash component itself unmounts
+  useEffect(() => {
+    return () => {
+      if (doneTimerRef.current !== null) {
+        window.clearTimeout(doneTimerRef.current);
+      }
+    };
+  }, []);
 
   const particles = useMemo(
     () =>
@@ -88,7 +104,9 @@ export function IntroSplash({ readyToExit, onComplete }: IntroSplashProps) {
         filter: isFadingOut ? 'blur(8px)' : 'blur(0px)',
       }}
       transition={{ duration: 0.56, ease: [0.22, 1, 0.36, 1] }}
-      className="fixed inset-0 z-[100] bg-[#080812] flex flex-col items-center justify-center overflow-hidden select-none cursor-wait"
+      className={`fixed inset-0 z-[100] bg-[#080812] flex flex-col items-center justify-center overflow-hidden select-none ${
+        isFadingOut ? 'pointer-events-none' : 'cursor-wait'
+      }`}
     >
       {/* Atmospheric subtle grid */}
       <motion.div
