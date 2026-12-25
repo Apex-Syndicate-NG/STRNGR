@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { motion } from 'framer-motion';
 import { AuthModal } from './components/AuthModal';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer, type LegalTopic } from './components/Footer';
+import { IntroSplash } from './components/IntroSplash';
 import { LandingPage } from './components/LandingPage';
 import { LegalModal } from './components/LegalModal';
 import { Navbar } from './components/Navbar';
@@ -20,8 +21,14 @@ function StrngrAppShell() {
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
   const [pendingView, setPendingView] = useState<AppView | null>(null);
   const [legalTopic, setLegalTopic] = useState<LegalTopic | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
 
+  const appReady = authReady && (!user || profileLoaded);
   const needsOnboarding = Boolean(user && profileLoaded && !profile);
+
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
 
   useEffect(() => {
     if (user && profile && pendingView) {
@@ -66,70 +73,74 @@ function StrngrAppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  if (!authReady || (user && !profileLoaded)) {
-    return (
-      <div className="min-h-screen bg-[#080812] text-slate-300 flex flex-col items-center justify-center gap-3">
-        <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
-        <p className="text-xs text-slate-500">Loading STRNGR...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-[#080812] text-slate-100 flex flex-col">
-      <Navbar
-        currentView={view}
-        isAuthenticated={Boolean(user)}
-        profile={profile}
-        onNavigate={handleNavigate}
-        onOpenAuth={(mode) => openAuth(mode)}
-        onStartChatting={handleStartChatting}
-      />
+    <>
+      {appReady && (
+        <motion.div
+          initial={{ opacity: showSplash ? 0 : 1, scale: showSplash ? 0.985 : 1 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+          className="min-h-screen bg-[#080812] text-slate-100 flex flex-col"
+        >
+          <Navbar
+            currentView={view}
+            isAuthenticated={Boolean(user)}
+            profile={profile}
+            onNavigate={handleNavigate}
+            onOpenAuth={(mode) => openAuth(mode)}
+            onStartChatting={handleStartChatting}
+          />
 
-      <main className="flex-1">
-        {needsOnboarding ? (
-          <OnboardingFlow
-            onComplete={() => {
-              setView(pendingView || 'chat');
-              setPendingView(null);
+          <main className="flex-1">
+            {needsOnboarding ? (
+              <OnboardingFlow
+                onComplete={() => {
+                  setView(pendingView || 'chat');
+                  setPendingView(null);
+                }}
+              />
+            ) : view === 'landing' ? (
+              <LandingPage
+                onStartChatting={handleStartChatting}
+                onExploreRooms={() => handleNavigate('rooms')}
+                onOpenAuth={(mode) => openAuth(mode, 'chat')}
+              />
+            ) : view === 'chat' ? (
+              <ChatWorkspace onOpenRooms={() => setView('rooms')} />
+            ) : view === 'rooms' ? (
+              <RoomChatView />
+            ) : (
+              <DashboardView />
+            )}
+          </main>
+
+          {(view === 'landing' || needsOnboarding) && (
+            <Footer
+              onOpenLegal={setLegalTopic}
+              onStartChatting={handleStartChatting}
+            />
+          )}
+
+          <AuthModal
+            open={authModalOpen}
+            initialMode={authModalMode}
+            onClose={() => setAuthModalOpen(false)}
+            onSuccess={() => {
+              if (pendingView && profile) {
+                setView(pendingView);
+                setPendingView(null);
+              }
             }}
           />
-        ) : view === 'landing' ? (
-          <LandingPage
-            onStartChatting={handleStartChatting}
-            onExploreRooms={() => handleNavigate('rooms')}
-            onOpenAuth={(mode) => openAuth(mode, 'chat')}
-          />
-        ) : view === 'chat' ? (
-          <ChatWorkspace onOpenRooms={() => setView('rooms')} />
-        ) : view === 'rooms' ? (
-          <RoomChatView />
-        ) : (
-          <DashboardView />
-        )}
-      </main>
 
-      {(view === 'landing' || needsOnboarding) && (
-        <Footer
-          onOpenLegal={setLegalTopic}
-          onStartChatting={handleStartChatting}
-        />
+          <LegalModal topic={legalTopic} onClose={() => setLegalTopic(null)} />
+        </motion.div>
       )}
 
-      <AuthModal
-        open={authModalOpen}
-        initialMode={authModalMode}
-        onClose={() => setAuthModalOpen(false)}
-        onSuccess={() => {
-          if (pendingView && profile) {
-            setView(pendingView);
-            setPendingView(null);
-          }
-        }}
-      />
-
-      <LegalModal topic={legalTopic} onClose={() => setLegalTopic(null)} />
-    </div>
+      {showSplash && (
+        <IntroSplash readyToExit={appReady} onComplete={handleSplashComplete} />
+      )}
+    </>
   );
 }
 
